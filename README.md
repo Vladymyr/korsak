@@ -1,5 +1,9 @@
 # libkorsak
 
+[![License: MIT](https://img.shields.io/github/license/Vladymyr/korsak)](LICENSE)
+![C11](https://img.shields.io/badge/C-11-blue)
+![Platforms: Linux | Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey)
+
 libkorsak is a C11 library for keeping secrets in locked memory on Linux and Windows.
 It wipes allocations on free and shutdown. Before suspend or hibernation, Korsak asks
 the application to pause access so it can wipe the same pages in place. Locking keeps
