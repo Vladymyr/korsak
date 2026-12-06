@@ -37,8 +37,12 @@ static uint32_t g_memory_caps;
 static uint32_t g_power_caps;
 static bool g_preparing_at_start;
 /* Lower bound of sleep-inclusive time minus awake time, sampled at init
- * and just before on_resume. Growth means the system suspended since. */
+ * and just before on_resume. Growth means the system suspended since.
+ * A failed sample invalidates it: neither zero nor an older sample is a safe
+ * bound once clock offsets can start negative (Linux time namespaces) or
+ * jitter by a tick (Windows GetTickCount64). */
 static int64_t g_offset_base;
+static bool g_offset_valid;
 
 #ifndef _WIN32
 _Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "fork flag must be lock-free");
@@ -226,7 +230,7 @@ static bool sample_offset(bool upper, int64_t* offset) {
 /* Caller holds g_mu. */
 static bool suspended_since_base(int64_t threshold_usec) {
   int64_t now;
-  if (!sample_offset(true, &now)) {
+  if (!g_offset_valid || !sample_offset(true, &now)) {
     return true;
   }
   return now - g_offset_base > threshold_usec;
@@ -234,10 +238,7 @@ static bool suspended_since_base(int64_t threshold_usec) {
 
 /* Caller holds g_mu. */
 static void rebase_offset(void) {
-  int64_t base;
-  if (sample_offset(false, &base)) {
-    g_offset_base = base;
-  }
+  g_offset_valid = sample_offset(false, &g_offset_base);
 }
 
 static uint32_t quiesce_budget(uint64_t delay_usec, uint64_t start_mono) {

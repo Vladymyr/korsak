@@ -8,7 +8,9 @@
  *      following clean cycle reports OK again (baseline is refreshed).
  *   2. A suspend Korsak never saw is reported lazily as UNKNOWN by
  *      korsak_last_sanitize(); short clock noise is not.
- *   3. Without a held delay inhibitor, on_quiesce gets a zero budget, and the
+ *   3. A failed baseline sample reports UNKNOWN, then FAILED after a wipe,
+ *      until a resume samples a valid baseline.
+ *   4. Without a held delay inhibitor, on_quiesce gets a zero budget, and the
  *      inhibitor is re-armed on the unmatched resume.
  */
 #include "dbus_test_util.h"
@@ -18,10 +20,15 @@
 #include <stdatomic.h>
 
 static _Atomic int64_t boot_shift_usec;
+static atomic_bool boot_clock_fails;
 
 int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
 __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
                                                struct timespec* time) {
+  if (clock_id == CLOCK_BOOTTIME && atomic_load(&boot_clock_fails)) {
+    errno = EINVAL;
+    return -1;
+  }
   int status = __real_clock_gettime(clock_id, time);
   if (status == 0 && clock_id == CLOCK_BOOTTIME) {
     int64_t shift = atomic_load(&boot_shift_usec);
@@ -189,6 +196,25 @@ static void test_unobserved_suspend_reported_lazily(void) {
   sd_bus_unref(bus);
 }
 
+static void test_failed_baseline_is_not_ok(void) {
+  sd_bus* bus = dbus_test_open_system();
+  cb_reset();
+  korsak_config cfg = config();
+  atomic_store(&boot_clock_fails, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  atomic_store(&boot_clock_fails, false);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 2000));
+
+  /* No sleep happened, but nothing proves it. */
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT_EQ_U32(cycle(bus, 1), KORSAK_SANITIZE_FAILED);
+  /* The resume sampled a valid baseline. */
+  TEST_ASSERT_EQ_U32(cycle(bus, 2), KORSAK_SANITIZE_OK);
+
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  sd_bus_unref(bus);
+}
+
 /* Starting while logind is already preparing for sleep: the transition cannot
  * be delayed and on_quiesce was never offered, so Korsak must start closed
  * (alloc -> SUSPENDING) and report UNKNOWN on the matching resume. */
@@ -272,6 +298,7 @@ int main(void) {
   test_run("suspend_while_prepare_queued", test_suspend_while_prepare_queued);
   test_run("unobserved_suspend_reported_lazily",
            test_unobserved_suspend_reported_lazily);
+  test_run("failed_baseline_is_not_ok", test_failed_baseline_is_not_ok);
   test_run("preparing_at_start_starts_closed",
            test_preparing_at_start_starts_closed);
   test_run("denied_inhibitor_zero_budget",
