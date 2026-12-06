@@ -28,6 +28,11 @@ application can forward its own events (for example from Linux acpid or zzz, or
 a Windows service's `SERVICE_CONTROL_POWEREVENT` handler) through
 `korsak_notify` even without native notifications.
 
+On Windows, PowrProf events carry no wake identifier. If a resume event from one
+wake arrives after the next suspend notice, it can reopen allocation and let
+`on_resume` repopulate secrets before that sleep. This ordering has not been
+observed. See [power backends](DESIGN.md#power-backends).
+
 Emergency or critical-battery suspend, abrupt power loss, Linux autosleep and
 direct writes to `/sys/power/state` can bypass advance notice. An application
 cannot wipe in response to a notification it never receives. While active,
