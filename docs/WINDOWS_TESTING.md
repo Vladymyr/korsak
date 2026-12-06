@@ -110,10 +110,11 @@ Windows ISO in `~/korsak-vms/images/`, or set `KORSAK_WINDOWS_IMAGES`.
 | `vm/windows11/` | `Win11_Enterprise_Eval_26100.iso`, image 1 | Windows 11 Enterprise 24H2 Evaluation. Builds from `git archive HEAD` by default and records the SHA in `build/COMMIT` under the guest state directory. |
 
 Both guests use q35, 3 GiB RAM, two vCPUs and VirtIO storage, networking and
-serial. Allow about 3 GiB per RAM dump plus disk space for the guest and
-hibernation images. Both launchers require at least 4.5 GiB available host RAM.
-Server waits for other QEMU guests to exit; Windows 11 allows one other QEMU
-process if no Korsak guest is running.
+serial. The Windows 11 guest runs with `hpet=off` because QEMU 8.2's emulated
+HPET stopped firing after an S3 wake and froze the guest. Allow about 3 GiB per
+RAM dump plus disk space for the guest and hibernation images. Both launchers
+require at least 4.5 GiB available host RAM. Server waits for other QEMU guests
+to exit; Windows 11 allows one other QEMU process if no Korsak guest is running.
 
 Run from the repository root and set `guest=windows11` for Windows 11. Use a
 fresh state directory for a new installation: unattended Setup partitions guest

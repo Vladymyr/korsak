@@ -42,7 +42,9 @@ cannot wipe in response to a notification it never receives. While active,
 `korsak_last_sanitize()` checks for missed sleep only when queried. It can
 report `UNKNOWN` after secrets have already been persisted. Its threshold is
 more than 1 s of clock-offset growth. Short sleeps can go undetected. The clock
-thresholds lack calibration for NTP slew, VM pause and migration.
+thresholds lack calibration for NTP slew, VM pause and migration. In the QEMU
+guest, s2idle did not advance `CLOCK_BOOTTIME` over `CLOCK_MONOTONIC`, so the
+clock checks cannot detect s2idle sleep there; physical s2idle is untested.
 
 On Linux, logind waits up to `InhibitDelayMaxSec` (5 s by default, 30 s on the
 tested stock Ubuntu 24.04 guest). Windows documents about 2 s. If sleep
@@ -85,7 +87,7 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
 
 | Platform | Recorded tests | Gaps |
 | --- | --- | --- |
-| Linux | Ubuntu 24.04 guest, kernel 6.8 and systemd 255, using deep sleep. S3 RAM and uncompressed hibernation images were scanned. Tests covered suspend-then-hibernate, overrun, refusal, logind bypass and an application hold across S3. A physical machine on kernel 7.0 passed two deep-sleep cycles, a refused quiesce and an overrun. [Guest results](LINUX_TESTING.md#guest-results), [hardware results](LINUX_TESTING.md#hardware-results) | s2idle, other distributions, containers and elogind. Hibernation and logind bypass on physical hardware. |
+| Linux | Ubuntu 24.04 guest, kernel 6.8 and systemd 255, using deep sleep and s2idle. Suspended RAM (S3 and s2idle) and uncompressed hibernation images were scanned. Tests covered suspend-then-hibernate, overrun, refusal, logind bypass and an application hold across S3. A physical machine on kernel 7.0 passed two deep-sleep cycles, a refused quiesce and an overrun. [Guest results](LINUX_TESTING.md#guest-results), [hardware results](LINUX_TESTING.md#hardware-results) | Physical s2idle, other distributions, containers and elogind. Hibernation and logind bypass on physical hardware. |
 | Windows | Server 2022 and Windows 11 Enterprise 24H2 guests completed S3, S4, refusal, 5 s callbacks and five consecutive S3 cycles. RAM dumps and decoded hibernation images held zero secret markers after wiping and markers on all 258 managed pages after refusal. A Server probe detected withheld notifications. Windows 11 delivered S3 notifications to SYSTEM in Session 0 and a limited desktop process in Session 1. A physical Windows 10 22H2 desktop with VBS active completed S3, S3 with a refused quiesce, and S4 via `shutdown /h` with a 5 s callback. MinGW and MSVC x64 build with no warnings and pass their unit tests. [Guest results](WINDOWS_TESTING.md#guest-results), [hardware results](WINDOWS_TESTING.md#hardware-results) | S4 refusal and repeated cycles on physical hardware, Modern Standby and its DAM budget, hybrid sleep, lid and power-button paths, a hibernation image read before resume on physical hardware (Windows 10 zeroes page data on resume), ARM64 and application-supplied events. |
 | macOS | No backend. | Validation requires Apple hardware or a macOS CI runner. Apple's license restricts macOS virtualization to Apple hardware. |
 

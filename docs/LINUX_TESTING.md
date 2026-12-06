@@ -1,15 +1,15 @@
 # Linux power tests
 
 The [automated Linux suite](DEVELOPMENT.md#linux) exercises power notifications with mock logind.
-QEMU/KVM Ubuntu guests exercise real logind transitions into ACPI deep sleep (S3) and
-hibernation (S4) so the host can scan suspended RAM and uncompressed swap.
+QEMU/KVM Ubuntu guests exercise real logind transitions into ACPI deep sleep (S3),
+s2idle and hibernation (S4) so the host can scan suspended RAM and uncompressed swap.
 Tests on physical Linux hardware exercise the machine's firmware and drivers and check
 the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 
 ## Results
 
-Tested on 2026-12-06 with 1.0.1: one run of all eight guest scenarios and the
-[hardware tests](#run-the-hardware-tests) on one physical machine.
+Tested on 2026-12-06: S1 to S8 and the [hardware tests](#run-the-hardware-tests)
+on one physical machine with 1.0.1, and S9 with 1.1.1.
 
 ### Guest results
 
@@ -23,14 +23,15 @@ Tested on 2026-12-06 with 1.0.1: one run of all eight guest scenarios and the
 | S6, refused quiesce | 34,975 / 2,099 in RAM | `FAILED`, secret intact on resume. |
 | S7, suspend-then-hibernate | 0 / 2,104 in S3 RAM and 0 / 2,104 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
 | S8, application hold across S3 | 0 / 2,099 in RAM | Sleep announcement to inhibitor release took 0.5 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
+| S9, s2idle | 0 / 2,099 in RAM | `OK`, buffers zero, control intact, inhibitor reacquired. Kernel logged `PM: suspend entry (s2idle)` and `PM: suspend exit`. `CLOCK_BOOTTIME - CLOCK_MONOTONIC` did not grow during about 5 s asleep, so clock checks cannot detect s2idle in this guest. |
 
-| Interval (ms) | S1 | S2 | S3, ten cycles (min / median / max) | S7 |
-| --- | ---: | ---: | ---: | ---: |
-| `PrepareForSleep` send log to quiesce entry | 0.104 | -0.313 | -0.177 / 0.120 / 0.655 | 0.001 |
-| Quiesce callback | 0.010 | 0.012 | 0.006 / 0.008 / 0.012 | 0.007 |
-| Quiesce return to inhibitor release (includes wipe) | 0.098 | 0.336 | 0.083 / 0.350 / 1.848 | 0.050 |
-| Sleep announcement to inhibitor release | 0.420 | 0.858 | 0.414 / 0.823 / 2.296 | 0.333 |
-| Wake signal to resume callback (includes inhibitor reacquisition) | 1.632 | 31.638 | 2.912 / 5.969 / 30.999 | 3.693 |
+| Interval (ms) | S1 | S2 | S3, ten cycles (min / median / max) | S7 | S9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `PrepareForSleep` send log to quiesce entry | 0.104 | -0.313 | -0.177 / 0.120 / 0.655 | 0.001 | 0.097 |
+| Quiesce callback | 0.010 | 0.012 | 0.006 / 0.008 / 0.012 | 0.007 | 0.006 |
+| Quiesce return to inhibitor release (includes wipe) | 0.098 | 0.336 | 0.083 / 0.350 / 1.848 | 0.050 | 0.074 |
+| Sleep announcement to inhibitor release | 0.420 | 0.858 | 0.414 / 0.823 / 2.296 | 0.333 | 0.335 |
+| Wake signal to resume callback (includes inhibitor reacquisition) | 1.632 | 31.638 | 2.912 / 5.969 / 30.999 | 3.693 | 4.364 |
 
 Logind logs the `PrepareForSleep` send after the send returns, so the probe can enter
 its callback first. Negative values in the first row come from that ordering.
@@ -112,6 +113,14 @@ The [QMP client](../vm/common/qmp.py) dumps RAM and counts markers. The
   QEMU's 1 s RTC resolution can wake the guest before the 5 s timer expires.
   S7 temporarily disables RTC wake for `00:04` and issues QMP wake after
   `HibernateDelaySec=5s` so the guest proceeds to S4.
+- Under s2idle QEMU stays running, so QMP does not report a suspended state. S9
+  switches `/sys/power/mem_sleep` to `s2idle`, raises the console log level with
+  `dmesg -n 7` so `PM: suspend entry (s2idle)` reaches the serial console, and
+  dumps RAM once that line appears.
+- S9 wakes the guest with the ACPI power button (QMP `system_powerdown`) because
+  the RTC alarm cannot wake s2idle in QEMU and keyboard wakeup is disabled. The
+  scenario checks that logind records no power-key event, then restores `deep`
+  and the previous console log level.
 
 ## Run the hardware tests
 
