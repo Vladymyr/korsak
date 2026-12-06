@@ -41,6 +41,11 @@ perf.data*
 *.elf
 *.vmem
 hiberfil.sys
+*.dmp
+*.fd
+*.ppm
+*.log
+korsak-vms/
 *.password
 id_ed25519*
 
