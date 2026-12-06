@@ -10,14 +10,16 @@ under QEMU. For Linux tests, see [Linux power tests](LINUX_TESTING.md).
 
 ## Results
 
-These results come from pre-1.0 development builds and have not been rerun on 1.0
-or 1.0.1. Later fixes are not covered. In 1.0, a user-presence resume event reopens
-allocation only after a suspend Korsak saw and more than 50 ms of measured sleep,
-and the sleep clock is read with bounds that thread preemption cannot inflate.
-These fixes close races that need out-of-order event delivery, which none of these
-runs showed. In 1.0.1, shutdown wipes before it unregisters PowrProf. The MinGW
-build of 1.0.1 passes all four Windows tests under Wine, including the PowrProf
-wrapper tests for these fixes.
+The guest results come from pre-1.0 development builds and have not been rerun.
+On hardware, S3, S3 refusal and S4 with a 5 s callback were rerun on 1.0.1 and
+passed. The other hardware rows come from a pre-1.0 build. In 1.0, a
+user-presence resume event reopens allocation only after a suspend Korsak saw and
+more than 50 ms of measured sleep, and the sleep clock is read with bounds that
+thread preemption cannot inflate. These fixes close races that need out-of-order
+event delivery, which none of these runs showed. In 1.0.1, shutdown wipes before
+it unregisters PowrProf. A sleep cannot be timed to land in that window on real
+hardware, so the PowrProf wrapper test covers it. The MinGW build of 1.0.1 passes
+all four Windows tests natively and under Wine.
 
 ### Guest results
 
@@ -98,10 +100,20 @@ into a later hibernation after forced process exit.
 
 | Toolchain | Result |
 | --- | --- |
-| MSYS2 UCRT64, GCC 16.2.0, CMake 4.5.1, Ninja, Release | No warnings. 3/3 tests passed: `test_unit_windows`, `test_unit_windows_shared`, `test_power_windows`. |
-| MSVC 19.43.34809 (Visual Studio 2022 17.13.4), Windows SDK 10.0.22621, Visual Studio generator, `-A x64` | No `/W4` warnings in Debug, Release or RelWithDebInfo. 2/2 tests passed in each (`test_unit_windows`, `test_unit_windows_shared`; `test_power_windows` requires GNU ld `--wrap`). |
-| MSVC with Ninja, Debug | No warnings. 2/2 tests passed. |
+| MSYS2 UCRT64, GCC 16.2.0, CMake 4.5.1, Ninja, Release and Debug | 1.0.1: no warnings. 4/4 tests passed: `test_unit_windows`, `test_unit_windows_shared`, `test_power_windows`, `example_session_lock`. The new `test_power_windows` check fails against the 1.0 `core.c`. |
+| MSVC 19.43.34809 (Visual Studio 2022 17.13.4), Windows SDK 10.0.22621, Visual Studio generator, `-A x64` | 1.0.1: no `/W4` warnings in Debug or Release. 3/3 tests passed in each (`test_power_windows` requires GNU ld `--wrap`). Pre-1.0 also passed in RelWithDebInfo. |
+| MSVC with Ninja, Debug | Pre-1.0: no warnings. 2/2 tests passed. |
 | MSVC ARM64 | Not built; the installed Visual Studio lacks the ARM64 tools. |
+
+1.0.1:
+
+| ID | Transition | Options | `timeout_ms` | `elapsed_awake_ms` | `sleep_bias` growth | Result |
+| --- | --- | --- | ---: | ---: | --- | --- |
+| H1 | S3, timer wake | none | 1,950 | 0 | 58,416 ms (62.7 s) | `OK`, `all_zero=1`, `control_intact=1` |
+| H4 | S3, timer wake | `--refuse` | 1,950 | 0 | 59,269 ms (63.3 s) | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
+| E5 | `shutdown /h`, timer wake, boot type `0x2` | `--slow-ms 5000` | 1,950 | 5,002 | 93,088 ms (102.2 s) | Same PID resumed. `OK`, `all_zero=1`, `control_intact=1`. Kernel-Power event 42 came 493 ms after `QUIESCE_RETURN`. |
+
+Pre-1.0:
 
 | ID | Transition | Options | `timeout_ms` | `elapsed_awake_ms` | `sleep_bias` growth | Result |
 | --- | --- | --- | ---: | ---: | --- | --- |
