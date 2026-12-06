@@ -46,6 +46,11 @@ linked against the static library, and every Windows unit test executable exited
 zero. Notification to quiesce entry took 12 to 26 microseconds and the wipe took
 55 to 103 microseconds. Each process received its callbacks on one thread.
 
+Twice, W2 bugchecked Server 2022 with `0xD1` during hibernation when it ran in the
+same boot as `setup`. After a cold boot, W2, both verifier hibernations and
+repeated hibernations with the plain and trace probes resumed cleanly, so the
+procedure cold-boots before the S4 scenarios.
+
 ### Hardware results
 
 | Item | Value |
@@ -170,14 +175,23 @@ pause, its fallback tries raw hiberfile extraction with `sfdisk` and
 `ntfscat`):
 
 ```sh
-python3 vm/windows/scenarios.py "$run" setup w1 w2 w3 w4 w5 w6
+python3 vm/windows/scenarios.py "$run" setup w1 w3 w4 w5 w6
+python3 vm/windows/control.py exec 'C:\Windows\System32\shutdown.exe' /s /t 0
+while test -e "$KORSAK_WINDOWS_DIR/qemu.pid"; do sleep 1; done
+bash vm/windows/vm.sh boot
+python3 vm/windows/scenarios.py "$run" w2
 "$py" vm/windows/hiberfil_verify.py run "$run/hiberfil"
 ```
 
 Windows 11 (scenarios include extraction and decompression):
 
 ```sh
-"$py" vm/windows11/scenarios.py "$run" setup c1 c4 c5 c6 c2 c3
+"$py" vm/windows11/scenarios.py "$run" setup c1 c4 c5 c6
+python3 vm/windows/control.py exec 'C:\Windows\System32\shutdown.exe' /s /t 0
+while test -e "$KORSAK_WINDOWS_DIR/qemu.pid"; do sleep 1; done
+bash vm/windows11/vm.sh stop-tpm
+bash vm/windows11/vm.sh boot
+"$py" vm/windows11/scenarios.py "$run" c2 c3
 python3 vm/windows/control.py exec 'C:\Windows\System32\shutdown.exe' /s /t 0
 while test -e "$KORSAK_WINDOWS_DIR/qemu.pid"; do sleep 1; done
 bash vm/windows11/vm.sh stop-tpm
