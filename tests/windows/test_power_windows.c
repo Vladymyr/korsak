@@ -28,6 +28,8 @@ static struct notification g_notification;
 static bool g_suspend_on_register;
 static bool g_registration_fails;
 static ULONGLONG g_added_sleep_ms;
+/* Shutdown must wipe this before it stops the backend. */
+static const unsigned char* g_wiped_before_unregister;
 
 static void send_event(struct notification notification, ULONG event) {
   CHECK(notification.callback(notification.context, event, NULL) ==
@@ -51,6 +53,9 @@ DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
 DWORD WINAPI
 __wrap_PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY registration) {
   CHECK(registration == &g_notification);
+  for (size_t i = 0; g_wiped_before_unregister && i < BLOCK_SIZE; ++i) {
+    CHECK(g_wiped_before_unregister[i] == 0);
+  }
   /* Model a notification racing unregistration. */
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   return ERROR_SUCCESS;
@@ -433,7 +438,11 @@ int main(void) {
   CHECK(memcmp(block, dirty, sizeof(dirty)) == 0);
 
   struct notification stale = g_notification;
+  state.accept = false; /* the refused wipe falls to shutdown */
+  g_wiped_before_unregister = block;
   verify_shutdown_during_quiesce(&state);
+  g_wiped_before_unregister = NULL;
+  state.accept = true;
   CHECK(state.quiesces == 4 && state.resumes == 5);
   send_event(stale, PBT_APMRESUMEAUTOMATIC);
   CHECK(korsak_init(&config) == KORSAK_OK);

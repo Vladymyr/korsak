@@ -54,8 +54,10 @@ typedef enum korsak_event {
 /* Sanitization results. */
 typedef enum korsak_sanitize_result {
   KORSAK_SANITIZE_NONE = 0,   /* no sanitization event observed since init */
-  KORSAK_SANITIZE_OK = 1,     /* all managed memory was zeroized and no
-                                 suspension happened before it finished */
+  KORSAK_SANITIZE_OK = 1,     /* all managed memory was zeroized and the
+                                 clock check measured at most 50 ms of sleep
+                                 between init or the last resume and the end
+                                 of the wipe */
   KORSAK_SANITIZE_FAILED = 2, /* quiesce refused, sleep interrupted the wipe,
                                  or the clock check failed */
   KORSAK_SANITIZE_UNKNOWN = 3 /* a transition happened that Korsak could not
@@ -117,7 +119,9 @@ typedef struct korsak_config {
   korsak_resume_fn on_resume;   /* required */
   void* user;             /* callback context, valid until shutdown returns */
   uint32_t required_caps; /* missing required bits give KORSAK_ERR_UNSUPPORTED.
-                             Unknown bits give KORSAK_ERR_INVALID. */
+                             Unknown bits give KORSAK_ERR_INVALID. Checked
+                             only at init: a lost backend later clears bits
+                             that korsak_capabilities() reports. */
   uint32_t flags;         /* reserved, must be 0 */
 } korsak_config;
 
@@ -165,9 +169,10 @@ KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
 
 /* Stop new events, discard outstanding holds and wait for callbacks already
  * admitted. An admitted on_resume may still allocate until it returns.
- * Stop monitoring, release OS resources, then wipe and release remaining
- * allocations. The caller must ensure other threads have stopped accessing
- * managed memory. Concurrent lifecycle calls return KORSAK_ERR_STATE. */
+ * Wipe remaining allocations before releasing the OS suspend delay, then
+ * stop monitoring and release the allocations. The caller must ensure other
+ * threads have stopped accessing managed memory. Concurrent lifecycle calls
+ * return KORSAK_ERR_STATE. */
 KORSAK_API korsak_status korsak_shutdown(void);
 
 /* Return the live KORSAK_CAP_* bitmask without locking. Returns 0 before
@@ -177,8 +182,10 @@ KORSAK_API uint32_t korsak_capabilities(void);
 
 /* Return the latest sanitization result, or KORSAK_SANITIZE_NONE if none
  * since init, after shutdown or in a child forked from an active instance.
- * While active, a clock check can report KORSAK_SANITIZE_UNKNOWN for a sleep
- * that bypassed notification (such as a direct /sys/power/state write).
+ * While active, a clock check reports KORSAK_SANITIZE_UNKNOWN once sleep
+ * that bypassed notification (such as a direct /sys/power/state write) adds
+ * up to more than 1 s since init or the last resume, or if the clock cannot
+ * be read. Shorter bypassing sleep leaves the previous result.
  * The query preserves memory and the awake clock baseline. Thread-safe and
  * callable from callbacks. */
 KORSAK_API korsak_sanitize_result korsak_last_sanitize(void);

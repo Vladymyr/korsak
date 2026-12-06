@@ -10,13 +10,14 @@ under QEMU. For Linux tests, see [Linux power tests](LINUX_TESTING.md).
 
 ## Results
 
-These results come from pre-1.0 development builds and have not been rerun on 1.0.
-Later fixes to the Windows resume path are not covered. In 1.0, a user-presence
-resume event reopens allocation only after a suspend Korsak saw and more than 50 ms
-of measured sleep, and the sleep clock is read with bounds that thread preemption
-cannot inflate. These fixes close races that need out-of-order event delivery,
-which none of these runs showed. The MinGW build of 1.0 passes all four Windows
-tests under Wine, including the PowrProf wrapper tests for both fixes.
+These results come from pre-1.0 development builds and have not been rerun on 1.0
+or 1.0.1. Later fixes are not covered. In 1.0, a user-presence resume event reopens
+allocation only after a suspend Korsak saw and more than 50 ms of measured sleep,
+and the sleep clock is read with bounds that thread preemption cannot inflate.
+These fixes close races that need out-of-order event delivery, which none of these
+runs showed. In 1.0.1, shutdown wipes before it unregisters PowrProf. The MinGW
+build of 1.0.1 passes all four Windows tests under Wine, including the PowrProf
+wrapper tests for these fixes.
 
 ### Guest results
 

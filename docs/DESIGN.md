@@ -55,7 +55,7 @@ serializes PowrProf callbacks, and shutdown drops it before calling
 | `ACTIVE` | Admit allocation. Before publishing a mapping, recheck admission and instance generation under the registry lock. |
 | `TRANSITION` | The first suspend closes allocation. On acceptance, wipe under the registry lock and record completion independently of timing. OS refusal records `FAILED` and retains the OS hold. Application refusal alone reopens allocation. Repeated OS prepares keep the existing hold. |
 | Final resume | Release only the event source's hold. When the last hold ends, reset the baseline, reopen allocation and dispatch one resume callback. Backend loss ending the last hold or an unmatched OS wake with no hold reports `UNKNOWN`. An outstanding application hold preserves the result and keeps access closed. |
-| `STOPPING` | Close event admission and drain callbacks and waiting event callers. An admitted resume may finish allocating. Discard holds, stop the backend, wipe and release allocations, clear capabilities and the result, then return to `OFF`. |
+| `STOPPING` | Close event admission and drain callbacks and waiting event callers. An admitted resume may finish allocating. Wipe allocations before any path releases the OS delay, including a prepare that arrives during the drain or a quiesce the app refused. Then discard holds, stop the backend, release allocations, clear capabilities and the result, and return to `OFF`. |
 
 On free, unlink the block and wipe the full mapping under the registry lock,
 then release it outside the lock. A failed unmap returns `KORSAK_ERR_BACKEND`.

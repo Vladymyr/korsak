@@ -8,7 +8,7 @@ the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 
 ## Results
 
-The guest results come from one run of all eight scenarios on the 1.0 code on
+The guest results come from one run of all eight scenarios on the 1.0.1 code on
 2026-12-06. The hardware result comes from a pre-1.0 build. Version 1.0 also fixes
 two cases found in a later audit: starting Korsak while the system is already
 preparing to sleep, and `korsak_last_sanitize` returning the previous instance's
@@ -18,32 +18,32 @@ result after shutdown.
 
 | Scenario | Secret / control hits | Probe or OS observation |
 | --- | --- | --- |
-| S1, suspend | 0 / 2,099 in RAM | `OK`, managed buffers zero, control intact, inhibitor reacquired. |
+| S1, suspend | 0 / 2,104 in RAM | `OK`, managed buffers zero, control intact, inhibitor reacquired. |
 | S2, hibernate | 0 / 2,099 in swap | Same boot ID and probe PID after resume from disk. `OK`, buffers zero, inhibitor reacquired. |
-| S3, ten S3 cycles | 0 secret hits in all dumps, at least 2,105 control hits per dump | All ten returned `OK` with zero buffers in the same process. |
-| S4, overrun | 34,949 / 2,111 in RAM | With a 2 s limit the probe received 1,950 ms. Quiesce took 4,000 ms on the monotonic clock and 20,875 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
+| S3, ten S3 cycles | 0 secret hits in all dumps, at least 2,099 control hits per dump | All ten returned `OK` with zero buffers in the same process. |
+| S4, overrun | 34,853 / 2,099 in RAM | With a 2 s limit the probe received 1,950 ms. Quiesce took 4,000 ms on the monotonic clock and 22,998 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
 | S5, direct `/sys/power/state` suspend | No image scan | No callbacks. Querying the result after wake changed `NONE -> UNKNOWN` once the clock offset had grown by more than 1 s. |
-| S6, refused quiesce | 34,852 / 2,112 in RAM | `FAILED`, secret intact on resume. |
-| S7, suspend-then-hibernate | 0 / 2,102 in S3 RAM and 0 / 2,102 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
-| S8, application hold across S3 | 0 / 2,099 in RAM | Sleep announcement to inhibitor release took 1.1 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
+| S6, refused quiesce | 34,975 / 2,099 in RAM | `FAILED`, secret intact on resume. |
+| S7, suspend-then-hibernate | 0 / 2,104 in S3 RAM and 0 / 2,104 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
+| S8, application hold across S3 | 0 / 2,099 in RAM | Sleep announcement to inhibitor release took 0.5 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
 
 | Interval (ms) | S1 | S2 | S3, ten cycles (min / median / max) | S7 |
 | --- | ---: | ---: | ---: | ---: |
-| `PrepareForSleep` send log to quiesce entry | 0.096 | 0.095 | 0.095 / 0.186 / 3.596 | -0.099 |
-| Quiesce callback | 0.006 | 0.007 | 0.006 / 0.008 / 0.014 | 0.261 |
-| Quiesce return to inhibitor release (includes wipe) | 2.091 | 0.054 | 0.047 / 0.333 / 1.240 | 0.385 |
-| Sleep announcement to inhibitor release | 2.359 | 0.307 | 0.450 / 0.868 / 5.005 | 0.920 |
-| Wake signal to resume callback (includes inhibitor reacquisition) | 4.830 | 14.472 | 2.353 / 5.702 / 20.933 | 12.089 |
+| `PrepareForSleep` send log to quiesce entry | 0.104 | -0.313 | -0.177 / 0.120 / 0.655 | 0.001 |
+| Quiesce callback | 0.010 | 0.012 | 0.006 / 0.008 / 0.012 | 0.007 |
+| Quiesce return to inhibitor release (includes wipe) | 0.098 | 0.336 | 0.083 / 0.350 / 1.848 | 0.050 |
+| Sleep announcement to inhibitor release | 0.420 | 0.858 | 0.414 / 0.823 / 2.296 | 0.333 |
+| Wake signal to resume callback (includes inhibitor reacquisition) | 1.632 | 31.638 | 2.912 / 5.969 / 30.999 | 3.693 |
 
 Logind logs the `PrepareForSleep` send after the send returns, so the probe can enter
-its callback first; the S7 value is negative for that reason.
+its callback first. Negative values in the first row come from that ordering.
 
 Counts are full marker occurrences in each image. The probe wrote the secret marker
 directly into managed buffers of 64 B, 4 KiB and 1 MiB (1,032 KiB after page rounding).
 A 64 KiB heap buffer held the control marker. The probe logged each marker's prefix
 and random hex suffix separately to avoid putting a full marker in the log.
 
-The Ubuntu 24.04 guest ran kernel `6.8.0-147-generic` and systemd `255.4-1ubuntu8.19`
+The Ubuntu 24.04 guest ran kernel `6.8.0-151-generic` and systemd `255.4-1ubuntu8.19`
 on QEMU 8.2.2 q35. `/sys/power/state` offered `freeze mem disk` and `mem_sleep`
 showed `s2idle [deep]`. Logind reported suspend, hibernate, hybrid sleep and
 suspend-then-hibernate available to root.

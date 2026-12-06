@@ -113,6 +113,28 @@ void korsak_power_inhibit_end(void) { korsak_mutex_unlock(&g_inhibit); }
 static bool forked(void) { return false; }
 #endif
 
+/* Caller holds g_mu. */
+static void wipe_registry(void) {
+  for (const struct korsak_block* block = g_blocks; block;
+       block = block->next) {
+    korsak_mem_zero(block);
+  }
+}
+
+/* Caller holds g_mu. Shutdown's caller has stopped accessing managed memory,
+ * so once admitted callbacks finish, every path that can release the OS delay
+ * during STOPPING wipes first. The repeat wipe is cheap and leaves no window
+ * before shutdown reaches its own. */
+static void wipe_if_stopping(void) {
+  if (g_state != STOPPING) {
+    return;
+  }
+  while (g_event_busy) {
+    korsak_cond_wait(&g_event_done, &g_mu);
+  }
+  wipe_registry();
+}
+
 static void publish_caps(void) {
   uint32_t caps = g_memory_caps | g_power_caps;
   if (g_state == ACTIVE || g_state == TRANSITION) {
@@ -152,6 +174,7 @@ void korsak_power_set_events(bool available) {
   } else {
     g_power_caps &= ~KORSAK_CAP_POWER_EVENTS;
 #ifndef _WIN32
+    wipe_if_stopping();
     set_inhibitor(-1);
 #endif
   }
@@ -174,11 +197,8 @@ bool korsak_power_ready(void) {
 
 bool korsak_power_stopping(void) {
   korsak_mutex_lock(&g_mu);
-  /* The event loop also closes the inhibitor as it exits. Keep the delay
-   * available while an admitted app callback is finishing its wipe. */
-  while (g_state == STOPPING && g_event_busy) {
-    korsak_cond_wait(&g_event_done, &g_mu);
-  }
+  /* The event loop closes the inhibitor as it exits. */
+  wipe_if_stopping();
   bool stopping = g_state == STOPPING;
   korsak_mutex_unlock(&g_mu);
   return stopping;
@@ -263,10 +283,7 @@ static bool quiesce(uint32_t budget) {
 
   korsak_sanitize_result result = KORSAK_SANITIZE_FAILED;
   if (quiesced) {
-    for (const struct korsak_block* block = g_blocks; block;
-         block = block->next) {
-      korsak_mem_zero(block);
-    }
+    wipe_registry();
     /* OK only if the system has not suspended since the last awake
      * baseline, which also covers a suspend that happened while this
      * notification was still queued behind a slow callback. */
@@ -285,11 +302,8 @@ void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono) {
   korsak_mutex_lock(&g_mu);
   wait_for_event();
   if (g_state == OFF || g_state == STOPPING) {
-    /* Returning can release the OS delay. Drain the admitted wipe even
-     * when shutdown has closed event admission. */
-    while (g_event_busy) {
-      korsak_cond_wait(&g_event_done, &g_mu);
-    }
+    /* Returning can release the OS delay. */
+    wipe_if_stopping();
     korsak_mutex_unlock(&g_mu);
     return;
   }
@@ -302,6 +316,8 @@ void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono) {
       (void)quiesce(quiesce_budget(delay_usec, start_mono));
     }
   }
+  /* Shutdown may have begun during quiesce, even one the app refused. */
+  wipe_if_stopping();
 #ifndef _WIN32
   /* A shared wipe has already made the registry safe. In particular,
    * logind must not wait out its delay when the app is holding it. */
@@ -587,6 +603,7 @@ korsak_status korsak_shutdown(void) {
   while (g_event_busy || g_event_waiters != 0) {
     korsak_cond_wait(&g_event_done, &g_mu);
   }
+  wipe_if_stopping(); /* before the backend releases the OS delay */
   korsak_mutex_unlock(&g_mu);
 
   korsak_status status = korsak_power_stop() ? KORSAK_OK : KORSAK_ERR_BACKEND;
@@ -603,7 +620,6 @@ korsak_status korsak_shutdown(void) {
     if (blocks) {
       block = blocks;
       blocks = block->next;
-      korsak_mem_zero(block);
     } else {
       block = unreleased;
       unreleased = block->next;

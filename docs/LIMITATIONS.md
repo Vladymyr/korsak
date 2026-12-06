@@ -20,7 +20,10 @@ events. Flatpak, Snap, containers or local polkit rules can deny the bus or
 delay inhibitor. Windows requires Windows 10+ or Server 2016+ and PowrProf
 (`PowerRegisterSuspendResumeNotification`); it has no suspend-delay inhibitor
 and never sets `KORSAK_CAP_SUSPEND_DELAY`. Check the live
-`KORSAK_CAP_POWER_EVENTS` and `KORSAK_CAP_SUSPEND_DELAY` bits separately. An
+`KORSAK_CAP_POWER_EVENTS` and `KORSAK_CAP_SUSPEND_DELAY` bits separately.
+`required_caps` is checked only at init. If the system bus disconnects later,
+Korsak clears both power bits and does not reconnect until the next init; a
+logind restart alone reconnects. An
 application can forward its own events (for example from Linux acpid or zzz, or
 a Windows service's `SERVICE_CONTROL_POWEREVENT` handler) through
 `korsak_notify` even without native notifications.
