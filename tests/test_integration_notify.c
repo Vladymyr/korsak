@@ -1,0 +1,362 @@
+#include "dbus_test_util.h"
+
+#include <stdatomic.h>
+
+enum { LOGIND_DELAY_MS = 5000, EXPECTED_RELEASE_MS = 1000 };
+
+static sd_bus* g_bus;
+static _Atomic unsigned g_os_prepares;
+static _Atomic unsigned g_os_resumes;
+static _Atomic unsigned g_sleep_seconds;
+static _Thread_local bool g_resume_signal;
+
+/* Observe signal dispatch across the sd-bus boundary, which stays external
+ * even in the LTO build. The next iteration follows the core resume. */
+int __real_sd_bus_message_has_signature(sd_bus_message* msg,
+                                        const char* signature);
+__attribute__((used)) int __wrap_sd_bus_message_has_signature(
+    sd_bus_message* msg, const char* signature) {
+  int status = __real_sd_bus_message_has_signature(msg, signature);
+  if (status > 0 && strcmp(signature, "b") == 0 &&
+      sd_bus_message_is_signal(msg, "org.freedesktop.login1.Manager",
+                               "PrepareForSleep") > 0) {
+    int preparing;
+    TEST_ASSERT(sd_bus_message_read_basic(msg, 'b', &preparing) > 0);
+    TEST_ASSERT(sd_bus_message_rewind(msg, true) >= 0);
+    if (preparing) {
+      atomic_fetch_add(&g_os_prepares, 1);
+    } else {
+      g_resume_signal = true;
+    }
+  }
+  return status;
+}
+
+int __real_sd_bus_process(sd_bus* bus, sd_bus_message** message);
+__attribute__((used)) int __wrap_sd_bus_process(sd_bus* bus,
+                                                sd_bus_message** message) {
+  if (g_resume_signal) {
+    g_resume_signal = false;
+    atomic_fetch_add(&g_os_resumes, 1);
+  }
+  return __real_sd_bus_process(bus, message);
+}
+
+int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
+__attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
+                                               struct timespec* time) {
+  int status = __real_clock_gettime(clock_id, time);
+  if (status == 0 && clock_id == CLOCK_BOOTTIME) {
+    time->tv_sec += (time_t)atomic_load(&g_sleep_seconds);
+  }
+  return status;
+}
+
+static void wait_dispatch(_Atomic unsigned* count, unsigned previous) {
+  uint64_t deadline = test_now_ns() + 2000000000ULL;
+  while (atomic_load(count) == previous) {
+    TEST_ASSERT_MSG(test_now_ns() < deadline, "OS event did not reach core");
+    test_sleep_ms(1);
+  }
+}
+
+static void os_suspend(void) {
+  uint64_t start = test_now_ns();
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  TEST_ASSERT_MSG(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS),
+                  "inhibitor was not released within %d ms",
+                  EXPECTED_RELEASE_MS);
+  uint64_t elapsed = test_now_ns() - start;
+  TEST_ASSERT(elapsed < EXPECTED_RELEASE_MS * 1000000ULL);
+  printf("logind inhibitor released in %.1f ms (delay %d ms)\n",
+         (double)elapsed / 1000000, LOGIND_DELAY_MS);
+  TEST_ASSERT(!(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY));
+}
+
+static void os_resume(void) {
+  unsigned previous = atomic_load(&g_os_resumes);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  wait_dispatch(&g_os_resumes, previous);
+  TEST_ASSERT(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, true, EXPECTED_RELEASE_MS));
+}
+
+struct gates {
+  pthread_barrier_t entered;
+  pthread_barrier_t release;
+};
+
+struct callbacks {
+  _Atomic bool accept;
+  unsigned quiesces;
+  unsigned resumes;
+  pthread_t quiesce_thread;
+  pthread_t resume_thread;
+  uint32_t budget;
+  korsak_sanitize_result result;
+  bool sleep_in_resume;
+  struct gates* pause_quiesce;
+  struct gates* pause_resume;
+};
+
+static void pause_callback(struct gates* gate) {
+  if (gate) {
+    pthread_barrier_wait(&gate->entered);
+    pthread_barrier_wait(&gate->release);
+  }
+}
+
+static bool on_quiesce(void* user, uint32_t budget) {
+  struct callbacks* c = user;
+  c->quiesces++;
+  c->quiesce_thread = pthread_self();
+  c->budget = budget;
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
+  pause_callback(c->pause_quiesce);
+  return atomic_load(&c->accept);
+}
+
+static void on_resume(void* user, korsak_sanitize_result result) {
+  struct callbacks* c = user;
+  c->resumes++;
+  c->resume_thread = pthread_self();
+  c->result = result;
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 20), KORSAK_ERR_STATE);
+  if (c->sleep_in_resume) {
+    c->sleep_in_resume = false;
+    atomic_fetch_add(&g_sleep_seconds, 2);
+  }
+  pause_callback(c->pause_resume);
+  void* block;
+  TEST_ASSERT_STATUS(korsak_alloc(16, &block), KORSAK_OK);
+  TEST_ASSERT_STATUS(korsak_free(block), KORSAK_OK);
+}
+
+static void* init_instance(struct callbacks* c) {
+  korsak_config config = {
+      .on_quiesce = on_quiesce,
+      .on_resume = on_resume,
+      .user = c,
+      .required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY};
+  TEST_ASSERT_STATUS(korsak_init(&config), KORSAK_OK);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, true, EXPECTED_RELEASE_MS));
+  void* secret;
+  TEST_ASSERT_STATUS(korsak_alloc(128, &secret), KORSAK_OK);
+  test_fill_pattern(secret, 128, 42);
+  return secret;
+}
+
+static void test_shared_app_first(void) {
+  struct callbacks c = {.accept = true, .sleep_in_resume = true};
+  void* secret = init_instance(&c);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 345), KORSAK_OK);
+  TEST_ASSERT(c.quiesces == 1 && c.budget == 345 && c.resumes == 0);
+  TEST_ASSERT(pthread_equal(c.quiesce_thread, pthread_self()));
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 345),
+                     KORSAK_ERR_STATE);
+  TEST_ASSERT(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY);
+
+  /* A sleep between the app wipe and the OS prepare cannot expose zeroes. */
+  atomic_fetch_add(&g_sleep_seconds, 2);
+  os_suspend();
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_OK);
+  os_resume();
+  os_resume(); /* Even an unmatched OS resume cannot release the app hold. */
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 0);
+  void* out;
+  TEST_ASSERT_STATUS(korsak_alloc(16, &out), KORSAK_ERR_SUSPENDING);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  TEST_ASSERT(c.resumes == 1 && c.result == KORSAK_SANITIZE_OK);
+  TEST_ASSERT(pthread_equal(c.resume_thread, pthread_self()));
+
+  /* The next sleep was inside on_resume, so it belongs to the new baseline. */
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  TEST_ASSERT(c.quiesces == 2 && c.resumes == 2 &&
+              c.result == KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_OK);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  TEST_ASSERT(c.quiesces == 3 && c.resumes == 3 &&
+              c.result == KORSAK_SANITIZE_OK);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+static void test_shared_os_first(void) {
+  struct callbacks c = {.accept = true};
+  void* secret = init_instance(&c);
+  os_suspend();
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_OK);
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 0);
+  void* out;
+  TEST_ASSERT_STATUS(korsak_alloc(16, &out), KORSAK_ERR_SUSPENDING);
+  os_resume();
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 1 &&
+              c.result == KORSAK_SANITIZE_OK);
+  TEST_ASSERT(pthread_equal(c.quiesce_thread, c.resume_thread));
+  TEST_ASSERT(!pthread_equal(c.resume_thread, pthread_self()));
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+static void test_app_retries_os_refusal(void) {
+  struct callbacks c = {0};
+  void* secret = init_instance(&c);
+  os_suspend();
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT(test_check_pattern(secret, 128, 42));
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 400),
+                     KORSAK_ERR_QUIESCE_REFUSED);
+  TEST_ASSERT(c.quiesces == 2 && c.budget == 400 && c.resumes == 0);
+  TEST_ASSERT(test_check_pattern(secret, 128, 42));
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
+
+  atomic_store(&c.accept, true);
+  atomic_fetch_add(&g_sleep_seconds,
+                   2); /* The secret was still present during sleep. */
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 500), KORSAK_OK);
+  TEST_ASSERT(c.quiesces == 3 && c.budget == 500 && c.resumes == 0);
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_FAILED);
+  os_resume();
+  TEST_ASSERT(c.resumes == 0);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  TEST_ASSERT(c.resumes == 1 && c.result == KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+struct notify_request {
+  korsak_event event;
+  korsak_status expected;
+};
+
+static void* notify_worker(void* arg) {
+  const struct notify_request* request = arg;
+  TEST_ASSERT_STATUS(korsak_notify(request->event, 75), request->expected);
+  return NULL;
+}
+
+static void test_os_prepare_during_app_callback(void) {
+  struct gates gate;
+  TEST_ASSERT(pthread_barrier_init(&gate.entered, NULL, 2) == 0);
+  TEST_ASSERT(pthread_barrier_init(&gate.release, NULL, 2) == 0);
+  struct callbacks c = {.accept = true, .pause_quiesce = &gate};
+  void* secret = init_instance(&c);
+  struct notify_request request = {KORSAK_EVENT_SUSPEND, KORSAK_OK};
+  pthread_t app;
+  TEST_ASSERT(pthread_create(&app, NULL, notify_worker, &request) == 0);
+  pthread_barrier_wait(&gate.entered);
+  unsigned previous = atomic_load(&g_os_prepares);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  wait_dispatch(&g_os_prepares, previous);
+  TEST_ASSERT(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, true, EXPECTED_RELEASE_MS));
+  pthread_barrier_wait(&gate.release);
+  TEST_ASSERT(pthread_join(app, NULL) == 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+  TEST_ASSERT(c.quiesces == 1 && c.budget == 75 && c.resumes == 0);
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  os_resume();
+  TEST_ASSERT(c.resumes == 1 && c.result == KORSAK_SANITIZE_OK);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(pthread_barrier_destroy(&gate.entered) == 0);
+  TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
+}
+
+static void* shutdown_worker(void* arg) {
+  _Atomic bool* finished = arg;
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  atomic_store(finished, true);
+  return NULL;
+}
+
+static void wait_for_shutdown(korsak_status before_stop) {
+  uint64_t deadline = test_now_ns() + 2000000000ULL;
+  for (;;) {
+    void* block;
+    korsak_status status = korsak_alloc(16, &block);
+    if (status == KORSAK_ERR_STATE) {
+      return;
+    }
+    TEST_ASSERT(status == before_stop && test_now_ns() < deadline);
+    if (status == KORSAK_OK) {
+      /* Shutdown might close admission before this free. It owns the block. */
+      status = korsak_free(block);
+      TEST_ASSERT(status == KORSAK_OK || status == KORSAK_ERR_STATE);
+    }
+    test_sleep_ms(1);
+  }
+}
+
+static void test_shutdown_during_app_quiesce(void) {
+  struct gates gate;
+  TEST_ASSERT(pthread_barrier_init(&gate.entered, NULL, 2) == 0);
+  TEST_ASSERT(pthread_barrier_init(&gate.release, NULL, 2) == 0);
+  struct callbacks c = {.accept = true, .pause_quiesce = &gate};
+  (void)init_instance(&c);
+
+  pthread_t app, stop;
+  struct notify_request request = {KORSAK_EVENT_SUSPEND, KORSAK_ERR_STATE};
+  TEST_ASSERT(pthread_create(&app, NULL, notify_worker, &request) == 0);
+  pthread_barrier_wait(&gate.entered);
+  unsigned previous = atomic_load(&g_os_prepares);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  wait_dispatch(&g_os_prepares, previous);
+  _Atomic bool finished = false;
+  TEST_ASSERT(pthread_create(&stop, NULL, shutdown_worker, &finished) == 0);
+  wait_for_shutdown(KORSAK_ERR_SUSPENDING);
+  TEST_ASSERT(!atomic_load(&finished));
+  TEST_ASSERT(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, true, EXPECTED_RELEASE_MS));
+  pthread_barrier_wait(&gate.release);
+  TEST_ASSERT(pthread_join(app, NULL) == 0 && pthread_join(stop, NULL) == 0);
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 0 && atomic_load(&finished));
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+  TEST_ASSERT(pthread_barrier_destroy(&gate.entered) == 0);
+  TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
+}
+
+static void test_shutdown_during_app_resume(void) {
+  struct gates gate;
+  TEST_ASSERT(pthread_barrier_init(&gate.entered, NULL, 2) == 0);
+  TEST_ASSERT(pthread_barrier_init(&gate.release, NULL, 2) == 0);
+  struct callbacks c = {.accept = true, .pause_resume = &gate};
+  (void)init_instance(&c);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+
+  pthread_t app, stop;
+  struct notify_request request = {KORSAK_EVENT_RESUME, KORSAK_OK};
+  TEST_ASSERT(pthread_create(&app, NULL, notify_worker, &request) == 0);
+  pthread_barrier_wait(&gate.entered);
+  _Atomic bool finished = false;
+  TEST_ASSERT(pthread_create(&stop, NULL, shutdown_worker, &finished) == 0);
+  wait_for_shutdown(KORSAK_OK);
+  TEST_ASSERT(!atomic_load(&finished));
+  pthread_barrier_wait(&gate.release);
+  TEST_ASSERT(pthread_join(app, NULL) == 0 && pthread_join(stop, NULL) == 0);
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 1 && atomic_load(&finished));
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+  TEST_ASSERT(pthread_barrier_destroy(&gate.entered) == 0);
+  TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
+}
+
+int main(void) {
+  g_bus = dbus_test_open_system();
+  TEST_ASSERT(dbus_test_set_delay_max_usec(g_bus, LOGIND_DELAY_MS * 1000ULL) ==
+              0);
+  test_run("shared_app_first", test_shared_app_first);
+  test_run("shared_os_first", test_shared_os_first);
+  test_run("app_retries_os_refusal", test_app_retries_os_refusal);
+  test_run("os_prepare_during_app_callback",
+           test_os_prepare_during_app_callback);
+  test_run("shutdown_during_app_quiesce", test_shutdown_during_app_quiesce);
+  test_run("shutdown_during_app_resume", test_shutdown_during_app_resume);
+  sd_bus_unref(g_bus);
+  return 0;
+}

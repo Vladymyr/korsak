@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+#
+# Run a command against a private dbus-daemon + python-dbusmock logind instance.
+#
+# Exports to the child command:
+#   DBUS_SYSTEM_BUS_ADDRESS  Address of the private D-Bus daemon
+#   KORSAK_TEST_MOCK_PID     PID of the initial dbusmock logind process
+#   KORSAK_TEST_DBUS_PID     PID of the private dbus-daemon process
+#   KORSAK_TEST_HARNESS_PID  Send SIGUSR1 after the mock exits to restart it
+#
+set -euo pipefail
+
+if [ "$#" -lt 1 ]; then
+    echo "Usage: $0 <command> [args...]" >&2
+    exit 2
+fi
+
+# Give each background job its own group so cleanup also reaches descendants.
+set -m
+TMPDIR_MOCK="$(mktemp -d "${TMPDIR:-/tmp}/korsak-mock-logind.XXXXXX")"
+DBUS_PID=""
+MOCK_PID=""
+COMMAND_PID=""
+
+cleanup() {
+    local rc=$? pid pending attempt
+    trap '' INT TERM HUP USR1
+    local -a pids=("$COMMAND_PID" "$MOCK_PID" "$DBUS_PID")
+    # Also collect any job launched just before a signal interrupted startup.
+    while IFS= read -r pid; do
+        pids+=("$pid")
+    done < <(jobs -p)
+    for pid in "${pids[@]}"; do
+        [ -z "$pid" ] || kill -TERM -- "-$pid" 2>/dev/null || true
+    done
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        pending=false
+        for pid in "${pids[@]}"; do
+            if [ -n "$pid" ] && kill -0 -- "-$pid" 2>/dev/null; then
+                pending=true
+            fi
+        done
+        "$pending" || break
+        sleep 0.025
+    done
+    for pid in "${pids[@]}"; do
+        if [ -n "$pid" ]; then
+            kill -KILL -- "-$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    if [ "$rc" -ne 0 ]; then
+        local log
+        for log in dbus.err mock.err; do
+            if [ -s "${TMPDIR_MOCK}/$log" ]; then
+                cat "${TMPDIR_MOCK}/$log" >&2
+            fi
+        done
+    fi
+    rm -rf -- "$TMPDIR_MOCK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Start a private session-policy dbus-daemon bound to a socket in our temp dir.
+# Session policy allows an unprivileged process to own org.freedesktop.login1
+# and emit signals without polkit/system-bus restrictions.
+dbus-daemon \
+    --session \
+    --address="unix:tmpdir=${TMPDIR_MOCK}" \
+    --print-address=3 \
+    --nofork \
+    --nopidfile \
+    --nosyslog \
+    3>"${TMPDIR_MOCK}/bus.addr" \
+    2>"${TMPDIR_MOCK}/dbus.err" &
+DBUS_PID=$!
+
+BUS_ADDR=""
+for ((attempt = 0; attempt < 100; attempt++)); do
+    if ! kill -0 "$DBUS_PID" 2>/dev/null; then
+        echo "run_with_mock_logind: dbus-daemon exited prematurely:" >&2
+        exit 1
+    fi
+    if [ -s "${TMPDIR_MOCK}/bus.addr" ]; then
+        IFS= read -r BUS_ADDR < "${TMPDIR_MOCK}/bus.addr" || true
+        if [ -n "$BUS_ADDR" ]; then
+            break
+        fi
+    fi
+    sleep 0.05
+done
+
+if [ -z "$BUS_ADDR" ]; then
+    echo "run_with_mock_logind: timed out waiting for dbus-daemon address" >&2
+    exit 1
+fi
+
+export DBUS_SYSTEM_BUS_ADDRESS="$BUS_ADDR"
+
+start_mock() {
+    python3 -m dbusmock --system -t logind \
+        >>"${TMPDIR_MOCK}/mock.out" \
+        2>>"${TMPDIR_MOCK}/mock.err" &
+    MOCK_PID=$!
+}
+start_mock
+
+READY=0
+deadline=$((SECONDS + 10))
+while [ "$SECONDS" -lt "$deadline" ]; do
+    if ! kill -0 "$MOCK_PID" 2>/dev/null; then
+        echo "run_with_mock_logind: dbusmock exited prematurely:" >&2
+        exit 1
+    fi
+    if busctl --system --timeout=250ms call \
+        org.freedesktop.login1 \
+        /org/freedesktop/login1 \
+        org.freedesktop.login1.Manager \
+        ListInhibitors >/dev/null 2>&1; then
+        READY=1
+        break
+    fi
+    sleep 0.05
+done
+
+if [ "$READY" -ne 1 ]; then
+    echo "run_with_mock_logind: timed out waiting for org.freedesktop.login1" >&2
+    exit 1
+fi
+
+export KORSAK_TEST_MOCK_PID="$MOCK_PID"
+export KORSAK_TEST_DBUS_PID="$DBUS_PID"
+export KORSAK_TEST_HARNESS_PID="$$"
+
+restart_requested=false
+restart_mock() {
+    restart_requested=true
+    # The test observed the name disappear. Reap the old mock and own the new
+    # one directly so every failure path goes through the same cleanup.
+    wait "$MOCK_PID" 2>/dev/null || true
+    start_mock
+}
+trap restart_mock USR1
+
+if [ -n "${KORSAK_MOCK_COMMAND_TIMEOUT:-}" ]; then
+    timeout --foreground --kill-after=1s "$KORSAK_MOCK_COMMAND_TIMEOUT" "$@" <&0 &
+else
+    "$@" <&0 &
+fi
+COMMAND_PID=$!
+
+while true; do
+    rc=0
+    wait "$COMMAND_PID" || rc=$?
+    if ! "$restart_requested"; then
+        exit "$rc"
+    fi
+    restart_requested=false
+done

@@ -1,0 +1,11 @@
+prefix=@korsak_pc_prefix@
+libdir=@korsak_pc_libdir@
+includedir=@korsak_pc_includedir@
+
+Name: korsak
+Description: Power-state-aware secure memory management
+Version: @PROJECT_VERSION@
+Requires.private: @korsak_pc_requires_private@
+Libs: -L${libdir} -lkorsak
+Libs.private: @korsak_pc_libs_private@
+Cflags: -I${includedir}

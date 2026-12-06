@@ -1,0 +1,280 @@
+/*
+ * test_integration_clock.c — Suspend-detection tests (DESIGN.md D7, D14).
+ *
+ * CLOCK_BOOTTIME is shifted process-wide through --wrap=clock_gettime to
+ * simulate time spent suspended (MONOTONIC stops, BOOTTIME keeps counting).
+ *   1. A suspend that happens after the awake baseline but before the queued
+ *      PrepareForSleep(true) is processed must report FAILED, not OK; the
+ *      following clean cycle reports OK again (baseline is refreshed).
+ *   2. A suspend Korsak never saw is reported lazily as UNKNOWN by
+ *      korsak_last_sanitize(); short clock noise is not.
+ *   3. Without a held delay inhibitor, on_quiesce gets a zero budget, and the
+ *      inhibitor is re-armed on the unmatched resume.
+ */
+#include "dbus_test_util.h"
+#include "korsak.h"
+#include "test_util.h"
+
+#include <stdatomic.h>
+
+static _Atomic int64_t boot_shift_usec;
+
+int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
+__attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
+                                               struct timespec* time) {
+  int status = __real_clock_gettime(clock_id, time);
+  if (status == 0 && clock_id == CLOCK_BOOTTIME) {
+    int64_t shift = atomic_load(&boot_shift_usec);
+    int64_t nsec = (int64_t)time->tv_nsec + (shift % 1000000) * 1000;
+    time->tv_sec += (time_t)(shift / 1000000 + nsec / 1000000000);
+    time->tv_nsec = (long)(nsec % 1000000000);
+  }
+  return status;
+}
+
+static void simulate_suspend_usec(int64_t usec) {
+  atomic_fetch_add(&boot_shift_usec, usec);
+}
+
+struct cb {
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  int quiesce_calls;
+  int resume_calls;
+  uint32_t last_timeout_ms;
+  korsak_sanitize_result last_result;
+  bool suspend_inside_resume;
+};
+
+static struct cb g_cb;
+
+static bool on_quiesce(void* user, uint32_t timeout_ms) {
+  struct cb* c = user;
+  pthread_mutex_lock(&c->mu);
+  c->quiesce_calls++;
+  c->last_timeout_ms = timeout_ms;
+  pthread_cond_broadcast(&c->cv);
+  pthread_mutex_unlock(&c->mu);
+  return true;
+}
+
+static void on_resume(void* user, korsak_sanitize_result result) {
+  struct cb* c = user;
+  pthread_mutex_lock(&c->mu);
+  if (c->suspend_inside_resume) {
+    /* The app is repopulating secrets here; the system then suspends
+     * while the next PrepareForSleep(true) is still queued. */
+    c->suspend_inside_resume = false;
+    simulate_suspend_usec(10 * 1000000);
+  }
+  c->resume_calls++;
+  c->last_result = result;
+  pthread_cond_broadcast(&c->cv);
+  pthread_mutex_unlock(&c->mu);
+}
+
+static void cb_reset(void) {
+  pthread_mutex_lock(&g_cb.mu);
+  g_cb.quiesce_calls = 0;
+  g_cb.resume_calls = 0;
+  g_cb.last_timeout_ms = UINT32_MAX;
+  g_cb.last_result = KORSAK_SANITIZE_NONE;
+  g_cb.suspend_inside_resume = false;
+  pthread_mutex_unlock(&g_cb.mu);
+}
+
+static bool wait_resumes(int n) {
+  struct timespec deadline = test_deadline_monotonic(5000);
+  pthread_mutex_lock(&g_cb.mu);
+  while (g_cb.resume_calls < n) {
+    if (pthread_cond_timedwait(&g_cb.cv, &g_cb.mu, &deadline) != 0) {
+      break;
+    }
+  }
+  bool ok = g_cb.resume_calls >= n;
+  pthread_mutex_unlock(&g_cb.mu);
+  return ok;
+}
+
+static korsak_sanitize_result cycle(sd_bus* bus, int expected_resumes) {
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, true) >= 0);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) >= 0);
+  TEST_ASSERT_MSG(wait_resumes(expected_resumes), "on_resume not called");
+  pthread_mutex_lock(&g_cb.mu);
+  korsak_sanitize_result r = g_cb.last_result;
+  pthread_mutex_unlock(&g_cb.mu);
+  return r;
+}
+
+static korsak_config config(void) {
+  korsak_config cfg = {
+      .on_quiesce = on_quiesce, .on_resume = on_resume, .user = &g_cb};
+  return cfg;
+}
+
+static int set_preparing_for_sleep(sd_bus* bus, bool value) {
+  sd_bus_message* m = NULL;
+  sd_bus_message* reply = NULL;
+  sd_bus_error err = SD_BUS_ERROR_NULL;
+  int r = sd_bus_message_new_method_call(
+      bus, &m, "org.freedesktop.login1", "/org/freedesktop/login1",
+      "org.freedesktop.DBus.Mock", "UpdateProperties");
+  if (r >= 0)
+    r = sd_bus_message_append(m, "s", "org.freedesktop.login1.Manager");
+  if (r >= 0) r = sd_bus_message_open_container(m, 'a', "{sv}");
+  if (r >= 0) r = sd_bus_message_open_container(m, 'e', "sv");
+  if (r >= 0)
+    r = sd_bus_message_append(m, "sv", "PreparingForSleep", "b", (int)value);
+  if (r >= 0) r = sd_bus_message_close_container(m);
+  if (r >= 0) r = sd_bus_message_close_container(m);
+  if (r >= 0) r = sd_bus_call(bus, m, 2000000u, &err, &reply);
+  sd_bus_message_unref(m);
+  sd_bus_message_unref(reply);
+  sd_bus_error_free(&err);
+  return r;
+}
+
+static void test_suspend_while_prepare_queued(void) {
+  sd_bus* bus = dbus_test_open_system();
+  cb_reset();
+  korsak_config cfg = config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 2000));
+
+  void* p = NULL;
+  TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_OK);
+
+  /* Clean cycle first; then make the simulated suspend land inside it. */
+  pthread_mutex_lock(&g_cb.mu);
+  g_cb.suspend_inside_resume = true;
+  pthread_mutex_unlock(&g_cb.mu);
+  TEST_ASSERT_EQ_U32(cycle(bus, 1), KORSAK_SANITIZE_OK);
+
+  /* Secrets repopulated in on_resume were in RAM during that suspend. */
+  memset(p, 0xA5, 64);
+  TEST_ASSERT_EQ_U32(cycle(bus, 2), KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT(
+      test_is_all_zero(p, 64)); /* quiesce returned true: wiped anyway */
+
+  /* Baseline refreshed before on_resume: the next clean cycle is OK. */
+  TEST_ASSERT_EQ_U32(cycle(bus, 3), KORSAK_SANITIZE_OK);
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_OK);
+
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  sd_bus_unref(bus);
+}
+
+static void test_unobserved_suspend_reported_lazily(void) {
+  sd_bus* bus = dbus_test_open_system();
+  cb_reset();
+  korsak_config cfg = config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_NONE);
+
+  simulate_suspend_usec(500000); /* below the 1 s threshold */
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_NONE);
+
+  simulate_suspend_usec(5 * 1000000); /* e.g. echo mem > /sys/power/state */
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  pthread_mutex_lock(&g_cb.mu);
+  TEST_ASSERT(g_cb.quiesce_calls == 0 && g_cb.resume_calls == 0);
+  pthread_mutex_unlock(&g_cb.mu);
+
+  /* A status query cannot erase evidence of exposure before a wipe. */
+  TEST_ASSERT_EQ_U32(cycle(bus, 1), KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT_EQ_U32(cycle(bus, 2), KORSAK_SANITIZE_OK);
+
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  sd_bus_unref(bus);
+}
+
+/* Starting while logind is already preparing for sleep: the transition cannot
+ * be delayed and on_quiesce was never offered, so Korsak must start closed
+ * (alloc -> SUSPENDING) and report UNKNOWN on the matching resume. */
+static void test_preparing_at_start_starts_closed(void) {
+  sd_bus* bus = dbus_test_open_system();
+  cb_reset();
+  TEST_ASSERT(set_preparing_for_sleep(bus, true) >= 0);
+  korsak_config cfg = config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) == 0);
+  TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_POWER_EVENTS) != 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 1000));
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  void* p = (void*)1;
+  TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_ERR_SUSPENDING);
+  TEST_ASSERT(p == NULL);
+
+  TEST_ASSERT(set_preparing_for_sleep(bus, false) >= 0);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) >= 0);
+  TEST_ASSERT(wait_resumes(1));
+  pthread_mutex_lock(&g_cb.mu);
+  TEST_ASSERT(g_cb.quiesce_calls == 0);
+  TEST_ASSERT_EQ_U32(g_cb.last_result, KORSAK_SANITIZE_UNKNOWN);
+  pthread_mutex_unlock(&g_cb.mu);
+
+  /* Re-armed on resume; normal operation with the full logind budget. */
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 2000));
+  TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) != 0);
+  TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_OK);
+  TEST_ASSERT_EQ_U32(cycle(bus, 2), KORSAK_SANITIZE_OK);
+  pthread_mutex_lock(&g_cb.mu);
+  TEST_ASSERT(g_cb.last_timeout_ms > 1000u);
+  pthread_mutex_unlock(&g_cb.mu);
+
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  sd_bus_unref(bus);
+}
+
+/* Make the mock deny Inhibit (as polkit may in sandboxes). Irreversible for
+ * this mock instance, so this test runs last. */
+static int deny_inhibit(sd_bus* bus) {
+  sd_bus_error err = SD_BUS_ERROR_NULL;
+  int r = sd_bus_call_method(
+      bus, "org.freedesktop.login1", "/org/freedesktop/login1",
+      "org.freedesktop.DBus.Mock", "AddMethod", &err, NULL, "sssss",
+      "org.freedesktop.login1.Manager", "Inhibit", "ssss", "h",
+      "raise dbus.exceptions.DBusException('denied', "
+      "name='org.freedesktop.DBus.Error.AccessDenied')");
+  sd_bus_error_free(&err);
+  return r;
+}
+
+/* Without a held delay lock logind does not wait, so on_quiesce gets no
+ * budget, and the denied lock is reported through caps, not as an error. */
+static void test_denied_inhibitor_zero_budget(void) {
+  sd_bus* bus = dbus_test_open_system();
+  cb_reset();
+  TEST_ASSERT(deny_inhibit(bus) >= 0);
+  korsak_config cfg = config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) == 0);
+  TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_POWER_EVENTS) != 0);
+  void* p = NULL;
+  TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_OK);
+
+  TEST_ASSERT_EQ_U32(cycle(bus, 1), KORSAK_SANITIZE_OK);
+  pthread_mutex_lock(&g_cb.mu);
+  TEST_ASSERT(g_cb.quiesce_calls == 1);
+  TEST_ASSERT_EQ_U32(g_cb.last_timeout_ms, 0u);
+  pthread_mutex_unlock(&g_cb.mu);
+  TEST_ASSERT(test_is_all_zero(p, 64));
+  TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) == 0);
+
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  sd_bus_unref(bus);
+}
+
+int main(void) {
+  TEST_ASSERT(pthread_mutex_init(&g_cb.mu, NULL) == 0);
+  test_cond_init_monotonic(&g_cb.cv);
+  test_run("suspend_while_prepare_queued", test_suspend_while_prepare_queued);
+  test_run("unobserved_suspend_reported_lazily",
+           test_unobserved_suspend_reported_lazily);
+  test_run("preparing_at_start_starts_closed",
+           test_preparing_at_start_starts_closed);
+  test_run("denied_inhibitor_zero_budget",
+           test_denied_inhibitor_zero_budget); /* last */
+  return 0;
+}

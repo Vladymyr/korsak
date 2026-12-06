@@ -1,0 +1,303 @@
+#include "internal.h"
+#include "platform.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <systemd/sd-bus.h>
+#include <unistd.h>
+
+#define LOGIN_NAME "org.freedesktop.login1"
+#define LOGIN_PATH "/org/freedesktop/login1"
+#define LOGIN_MANAGER "org.freedesktop.login1.Manager"
+#define DBUS_NAME "org.freedesktop.DBus"
+#define DBUS_PATH "/org/freedesktop/DBus"
+
+enum power_event { NO_EVENT, PREPARE, RESUME, OWNER_CHANGED };
+
+struct logind {
+  sd_bus* bus;
+  sd_bus_slot* owner_slot;
+  sd_bus_slot* sleep_slot;
+  char owner[256]; /* D-Bus names are limited to 255 bytes. */
+  uint64_t delay_usec;
+  bool inhibited;
+  enum power_event pending;
+};
+
+static pthread_t g_thread;
+static int g_wakeup_fd = -1;
+
+static bool set_owner(struct logind* logind, const char* owner) {
+  size_t length = strlen(owner);
+  if (length >= sizeof(logind->owner) || (length != 0 && owner[0] != ':')) {
+    return false;
+  }
+  memcpy(logind->owner, owner, length + 1);
+  return true;
+}
+
+static void resolve_owner(struct logind* logind) {
+  sd_bus_message* reply = NULL;
+  const char* owner;
+  int rc = sd_bus_call_method(logind->bus, DBUS_NAME, DBUS_PATH, DBUS_NAME,
+                              "GetNameOwner", NULL, &reply, "s", LOGIN_NAME);
+  if (rc >= 0 && sd_bus_message_read(reply, "s", &owner) > 0) {
+    (void)set_owner(logind, owner);
+  }
+  sd_bus_message_unref(reply);
+}
+
+static int owner_changed(sd_bus_message* msg, void* userdata,
+                         sd_bus_error* error) {
+  (void)error;
+  struct logind* logind = userdata;
+  const char* sender = sd_bus_message_get_sender(msg);
+  const char* name;
+  const char* old_owner;
+  const char* new_owner;
+  if (sender && strcmp(sender, DBUS_NAME) == 0 &&
+      sd_bus_message_has_signature(msg, "sss") > 0 &&
+      sd_bus_message_read(msg, "sss", &name, &old_owner, &new_owner) > 0 &&
+      strcmp(name, LOGIN_NAME) == 0 && strcmp(old_owner, logind->owner) == 0 &&
+      strcmp(new_owner, logind->owner) != 0 && set_owner(logind, new_owner)) {
+    logind->pending = OWNER_CHANGED;
+  }
+  return 0;
+}
+
+static int prepare_for_sleep(sd_bus_message* msg, void* userdata,
+                             sd_bus_error* error) {
+  (void)error;
+  struct logind* logind = userdata;
+  const char* sender = sd_bus_message_get_sender(msg);
+  int preparing;
+  if (sender && logind->owner[0] != '\0' &&
+      strcmp(sender, logind->owner) == 0 &&
+      sd_bus_message_has_signature(msg, "b") > 0 &&
+      sd_bus_message_read(msg, "b", &preparing) > 0) {
+    logind->pending = preparing ? PREPARE : RESUME;
+  }
+  return 0;
+}
+
+static void acquire_inhibitor(struct logind* logind) {
+  sd_bus_message* reply = NULL;
+  int fd = -1;
+  int borrowed;
+
+  korsak_power_inhibit_begin();
+  int rc = sd_bus_call_method(
+      logind->bus, logind->owner, LOGIN_PATH, LOGIN_MANAGER, "Inhibit", NULL,
+      &reply, "ssss", "sleep", "korsak", "Zeroizing sensitive memory", "delay");
+  if (rc >= 0 && sd_bus_message_read(reply, "h", &borrowed) > 0) {
+    fd = fcntl(borrowed, F_DUPFD_CLOEXEC, 0);
+  }
+  sd_bus_message_unref(reply);
+  korsak_power_set_inhibitor(fd);
+  korsak_power_inhibit_end();
+  logind->inhibited = fd >= 0;
+}
+
+static void connect_owner(struct logind* logind) {
+  logind->delay_usec = 5000000;
+  if (logind->owner[0] == '\0') {
+    return;
+  }
+  uint64_t delay;
+  if (sd_bus_get_property_trivial(logind->bus, logind->owner, LOGIN_PATH,
+                                  LOGIN_MANAGER, "InhibitDelayMaxUSec", NULL,
+                                  't', &delay) >= 0) {
+    logind->delay_usec = delay;
+  }
+  acquire_inhibitor(logind);
+  if (sd_bus_is_open(logind->bus) > 0) {
+    korsak_power_set_events(true);
+  }
+}
+
+static bool preparing_for_sleep(struct logind* logind) {
+  int preparing = 0;
+  return logind->owner[0] != '\0' &&
+         sd_bus_get_property_trivial(logind->bus, logind->owner, LOGIN_PATH,
+                                     LOGIN_MANAGER, "PreparingForSleep", NULL,
+                                     'b', &preparing) >= 0 &&
+         preparing;
+}
+
+static bool start_monitor(struct logind* logind) {
+  if (sd_bus_open_system(&logind->bus) < 0 ||
+      sd_bus_set_method_call_timeout(logind->bus, 2000000) < 0 ||
+      sd_bus_add_match(logind->bus, &logind->owner_slot,
+                       "type='signal',sender='" DBUS_NAME "',path='" DBUS_PATH
+                       "',"
+                       "interface='" DBUS_NAME "',member='NameOwnerChanged',"
+                       "arg0='" LOGIN_NAME "'",
+                       owner_changed, logind) < 0 ||
+      sd_bus_add_match(logind->bus, &logind->sleep_slot,
+                       "type='signal',sender='" LOGIN_NAME "',path='" LOGIN_PATH
+                       "',"
+                       "interface='" LOGIN_MANAGER "',member='PrepareForSleep'",
+                       prepare_for_sleep, logind) < 0) {
+    return false;
+  }
+  resolve_owner(logind);
+
+  /* A delay lock taken during an ongoing transition cannot delay it. Check
+   * before taking the inhibitor, and again afterwards to close the window
+   * in which a transition starts between the check and Inhibit. If a
+   * transition is (or became) under way, start in TRANSITION with an OS
+   * hold and result UNKNOWN, exactly like Windows: allocation stays closed
+   * and the matching PrepareForSleep(false) re-arms and resumes. */
+  bool preparing = preparing_for_sleep(logind);
+  if (!preparing) {
+    connect_owner(logind);
+    preparing = preparing_for_sleep(logind);
+  } else {
+    logind->delay_usec = 0;
+    if (sd_bus_is_open(logind->bus) > 0) {
+      korsak_power_set_events(true);
+    }
+  }
+  if (preparing) {
+    korsak_power_prepare(0, 0); /* STARTING: marks preparing-at-start */
+    logind->inhibited = false;
+  }
+  return true;
+}
+
+static void stop_monitor(struct logind* logind) {
+  korsak_power_set_events(false);
+  logind->inhibited = false;
+  logind->owner_slot = sd_bus_slot_unref(logind->owner_slot);
+  logind->sleep_slot = sd_bus_slot_unref(logind->sleep_slot);
+  logind->bus = sd_bus_close_unref(logind->bus);
+}
+
+static void dispatch_event(struct logind* logind) {
+  enum power_event event = logind->pending;
+  logind->pending = NO_EVENT;
+  if ((event == RESUME || event == OWNER_CHANGED) && korsak_power_stopping()) {
+    return;
+  }
+  switch (event) {
+    case NO_EVENT:
+      break;
+    case PREPARE: {
+      /* Without a held delay lock logind does not wait: no budget. */
+      uint64_t start_mono = 0;
+      bool timed = korsak_clock_usec(false, &start_mono);
+      korsak_power_prepare(timed && logind->inhibited ? logind->delay_usec : 0,
+                           start_mono);
+      logind->inhibited = false;
+      break;
+    }
+    case RESUME:
+      if (!logind->inhibited) {
+        connect_owner(logind); /* re-reads the delay and re-arms */
+      }
+      (void)korsak_power_resume();
+      break;
+    case OWNER_CHANGED:
+      korsak_power_set_events(false);
+      logind->inhibited = false;
+      connect_owner(logind);
+      korsak_power_lost();
+      break;
+  }
+}
+
+/* 1: the bus can make progress, 0: shutdown, negative: bus or wait failure. */
+static int wait_events(sd_bus* bus, int wakeup_fd) {
+  struct pollfd fds[] = {{.fd = wakeup_fd, .events = POLLIN}, {.fd = -1}};
+  struct timespec timeout;
+  struct timespec* timeout_arg = NULL;
+  if (bus) {
+    int fd = sd_bus_get_fd(bus);
+    int events = sd_bus_get_events(bus);
+    uint64_t deadline;
+    if (fd < 0 || events < 0 || sd_bus_get_timeout(bus, &deadline) < 0) {
+      return -EIO;
+    }
+    fds[1].fd = fd;
+    fds[1].events = (short)events;
+    if (deadline != UINT64_MAX) {
+      struct timespec now;
+      if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return -errno;
+      }
+      uint64_t current =
+          (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
+      uint64_t remaining = deadline > current ? deadline - current : 0;
+      timeout.tv_sec = (time_t)(remaining / 1000000u);
+      timeout.tv_nsec = (long)(remaining % 1000000u) * 1000L;
+      timeout_arg = &timeout;
+    }
+  }
+  int rc = ppoll(fds, sizeof(fds) / sizeof(*fds), timeout_arg, NULL);
+  if (rc < 0) {
+    return errno == EINTR ? 1 : -errno;
+  }
+  return fds[0].revents ? 0 : 1;
+}
+
+static void* power_main(void* arg) {
+  (void)arg;
+  const int wakeup_fd = g_wakeup_fd;
+  struct logind logind = {0};
+  if (!start_monitor(&logind)) {
+    stop_monitor(&logind);
+  }
+
+  if (korsak_power_ready()) {
+    while (!korsak_power_stopping()) {
+      if (logind.bus) {
+        int rc = sd_bus_process(logind.bus, NULL);
+        if (rc > 0) {
+          dispatch_event(&logind);
+          continue;
+        }
+        if (rc < 0) {
+          stop_monitor(&logind);
+          korsak_power_lost();
+          continue;
+        }
+      }
+      int rc = wait_events(logind.bus, wakeup_fd);
+      if (rc == 0 || (rc < 0 && !logind.bus)) {
+        break;
+      }
+      if (rc < 0) {
+        stop_monitor(&logind);
+        korsak_power_lost();
+      }
+    }
+  }
+  stop_monitor(&logind);
+  return NULL;
+}
+
+bool korsak_power_start(void) {
+  g_wakeup_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (g_wakeup_fd < 0) {
+    return false;
+  }
+  if (pthread_create(&g_thread, NULL, power_main, NULL) == 0) {
+    return true;
+  }
+  close(g_wakeup_fd);
+  g_wakeup_fd = -1;
+  return false;
+}
+
+bool korsak_power_stop(void) {
+  uint64_t wake = 1;
+  while (write(g_wakeup_fd, &wake, sizeof(wake)) < 0 && errno == EINTR) {
+  }
+  pthread_join(g_thread, NULL);
+  close(g_wakeup_fd);
+  g_wakeup_fd = -1;
+  return true;
+}

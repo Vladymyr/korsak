@@ -1,0 +1,11 @@
+# Google C++ style (https://google.github.io/styleguide/cppguide.html),
+# applied to this C11 code base. Run: clang-format -i <files>
+BasedOnStyle: Google
+Language: Cpp
+# Google style places the asterisk with the type ("char* p"). Do not infer it
+# from the existing file.
+DerivePointerAlignment: false
+PointerAlignment: Left
+# Windows headers are order-dependent (windows.h before powrprof.h and
+# powerbase.h), so include order is kept as written rather than sorted.
+SortIncludes: Never

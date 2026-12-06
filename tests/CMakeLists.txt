@@ -1,0 +1,64 @@
+# Korsak test suite (plain C11, CTest labels: "unit" and "integration")
+
+if(WIN32)
+    add_subdirectory(windows)
+    return()
+endif()
+
+function(korsak_configure_test_target target lib_target)
+    set_target_properties(${target} PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED YES
+        C_EXTENSIONS NO)
+    target_compile_definitions(${target} PRIVATE _POSIX_C_SOURCE=200809L)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+    target_link_libraries(${target} PRIVATE
+        ${lib_target}
+        korsak_sanitizer_flags
+        Threads::Threads)
+endfunction()
+
+function(korsak_add_unit_test name src lib_target)
+    add_executable(${name} ${src})
+    korsak_configure_test_target(${name} ${lib_target})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+        LABELS "unit"
+        TIMEOUT 30
+        ENVIRONMENT "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent")
+endfunction()
+
+function(korsak_add_integration_test name src)
+    add_executable(${name} ${src})
+    korsak_configure_test_target(${name} korsak_static)
+    target_link_libraries(${name} PRIVATE PkgConfig::SYSTEMD)
+    add_test(NAME ${name}
+        COMMAND "${PROJECT_SOURCE_DIR}/scripts/run_with_mock_logind.sh" $<TARGET_FILE:${name}>)
+    set_tests_properties(${name} PROPERTIES
+        LABELS "integration"
+        ENVIRONMENT "KORSAK_MOCK_COMMAND_TIMEOUT=25s"
+        TIMEOUT 55)
+endfunction()
+
+# Unit tests (no system bus)
+korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak_static)
+korsak_add_unit_test(test_unit_shared    test_unit_lifecycle.c korsak_shared)
+korsak_add_unit_test(test_unit_memory    test_unit_memory.c    korsak_static)
+korsak_add_unit_test(test_unit_zeroize   test_unit_zeroize.c   korsak_static)
+
+# Keep the observer opaque to the library optimizer even under -O3 -flto.
+target_compile_options(test_unit_zeroize PRIVATE -fno-lto)
+target_link_options(test_unit_zeroize PRIVATE LINKER:--wrap=munmap)
+
+# Integration tests (private dbus-daemon + python-dbusmock logind)
+korsak_add_integration_test(test_integration_lifecycle      test_integration_lifecycle.c)
+target_link_options(test_integration_lifecycle PRIVATE
+    LINKER:--wrap=close LINKER:--wrap=eventfd LINKER:--wrap=clock_gettime)
+korsak_add_integration_test(test_integration_owner_restart  test_integration_owner_restart.c)
+korsak_add_integration_test(test_integration_mock_killed    test_integration_mock_killed.c)
+korsak_add_integration_test(test_integration_bus_disconnect test_integration_bus_disconnect.c)
+korsak_add_integration_test(test_integration_clock          test_integration_clock.c)
+target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime)
+korsak_add_integration_test(test_integration_notify         test_integration_notify.c)
+target_link_options(test_integration_notify PRIVATE LINKER:--wrap=clock_gettime
+    LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)

@@ -1,0 +1,96 @@
+# Security limits
+
+A successful wipe covers only registered allocations. Korsak supplements full-disk
+encryption and the application's own handling of secrets. [Exact security guarantee](DESIGN.md#security-guarantee)
+
+## Memory exposure
+
+| Exposure | Limit |
+| --- | --- |
+| Copies | A single copy can disclose the secret after a successful wipe. Use secrets in place. CPU registers, stack spills, ordinary heap objects, formatted output and crypto-library state remain outside the registry. Even `explicit_bzero` or `SecureZeroMemory` may cause a register spill. |
+| Swap and hibernation | `mlock` and `VirtualLock` keep pages resident. Both OSes can still write locked pages to a hibernation image. Only a timely pre-suspend wipe covers that image. Linux `memfd_secret` would prevent hibernation machine-wide while secret pages exist. Korsak does not use it. |
+| Dumps and inspection | On Linux, `MADV_DONTDUMP` excludes managed pages from process core dumps, while kernel crash dumps (kdump), debuggers and `/proc/<pid>/mem` can still read them. Windows lacks per-region dump exclusion (process dumps, kernel dumps, debuggers and `ReadProcessMemory` can still read managed pages) and never sets `KORSAK_CAP_NODUMP`. macOS also lacks an equivalent. |
+| Physical and privileged access | Kernel, root or administrator access, DMA, hypervisor snapshots, live forensics and cold boot are outside the threat model. Other memory stays in DRAM during suspend-to-RAM. |
+| Process death | A crash, forced termination (`SIGKILL` on Linux, `TerminateProcess` on Windows) or exit without `korsak_shutdown()` leaves the kernel to reclaim pages without a Korsak wipe. |
+
+## Power notifications
+
+Linux requires libsystemd at link time and system-bus access for native power
+events. Flatpak, Snap, containers or local polkit rules can deny the bus or
+delay inhibitor. Windows requires Windows 10+ or Server 2016+ and PowrProf
+(`PowerRegisterSuspendResumeNotification`); it has no suspend-delay inhibitor
+and never sets `KORSAK_CAP_SUSPEND_DELAY`. Check the live
+`KORSAK_CAP_POWER_EVENTS` and `KORSAK_CAP_SUSPEND_DELAY` bits separately. An
+application can forward its own events (for example from Linux acpid or zzz, or
+a Windows service's `SERVICE_CONTROL_POWEREVENT` handler) through
+`korsak_notify` even without native notifications.
+
+Emergency or critical-battery suspend, abrupt power loss, Linux autosleep and
+direct writes to `/sys/power/state` can bypass advance notice. An application
+cannot wipe in response to a notification it never receives. While active,
+`korsak_last_sanitize()` checks for missed sleep only when queried. It can
+report `UNKNOWN` after secrets have already been persisted. Its threshold is
+more than 1 s of clock-offset growth. Short sleeps can go undetected. The clock
+thresholds lack calibration for NTP slew, VM pause and migration.
+
+On Linux, logind waits up to `InhibitDelayMaxSec` (5 s by default, 30 s on the
+tested stock Ubuntu 24.04 guest). Windows documents about 2 s. If sleep
+interrupts quiescence or wiping, secrets may already be exposed. A detected
+overrun reports `KORSAK_SANITIZE_FAILED` even if the buffer is zero after wake.
+Both tested Windows guests waited for a 5 s callback before S3, and the tested
+Windows 10 desktop waited for a 5 s callback before both S3 and S4. Modern
+Standby has a shared Desktop Activity Moderator (DAM) budget and can later
+enter adaptive hibernation. DAM does not deliver Modern Standby notifications to
+Session 0 services. Services received S3 notifications in the guest test.
+Neither guest nor the desktop hardware exercised Modern Standby.
+
+## Application and allocation limits
+
+- The application must exclude new accesses and synchronize with every worker
+  before returning true from `on_quiesce`. Concurrent access during the wipe is
+  a C11 data race with undefined behavior. Raw pointers have no enforcement
+  mechanism. A handle API would still allow a caller to retain a pointer.
+- Each process has one library instance and one application hold. Forward
+  application-owned events in process, supply their deadlines, and coordinate
+  overlapping sources so only the first acquires and the last releases the hold.
+- Each allocation consumes at least one locked page. On a 4 KiB page system,
+  a 32-byte key uses about 0.8% of its page. On Linux, a common `RLIMIT_MEMLOCK`
+  of 8 MiB allows at most 2,048 such allocations (one tested development host
+  allowed about 963 MiB). On Windows, the default minimum working set can allow
+  only a few dozen locked pages. Quota exhaustion on either platform returns
+  `KORSAK_ERR_LOCK`. Korsak leaves `RLIMIT_MEMLOCK` and working-set limits to
+  the application.
+- Reconstructing erased secrets belongs to the application and may require
+  reauthentication. Keep workers paused until their keys are ready.
+- Callbacks must return normally. Shutdown stops new callbacks, waits for
+  admitted callbacks and discards outstanding holds. A resume callback already
+  admitted can finish allocating while shutdown waits.
+- On Linux, a child forked from an initialized process cannot use Korsak or
+  retain the parent's inhibitor. Where the kernel accepts `MADV_WIPEONFORK`, the
+  child sees zero-filled managed pages. The library treats that protection as
+  best effort.
+- On Windows, registering native power notifications pins the containing module
+  until process exit, so a DLL using Korsak cannot be unloaded afterwards.
+
+## Validation coverage
+
+| Platform | Recorded tests | Gaps |
+| --- | --- | --- |
+| Linux | Ubuntu 24.04 guest, kernel 6.8 and systemd 255, using deep sleep. S3 RAM and uncompressed hibernation images were scanned. Tests covered suspend-then-hibernate, overrun, refusal, logind bypass and an application hold across S3. A physical laptop on kernel 7.0 reported `OK` and zero buffers after deep sleep. [Guest results](LINUX_TESTING.md#guest-results), [hardware results](LINUX_TESTING.md#hardware-results) | s2idle, other distributions, containers and elogind. The laptop's NVIDIA driver blocked direct suspend, so physical logind bypass remains untested. |
+| Windows | Server 2022 and Windows 11 Enterprise 24H2 guests completed S3, S4 and repeated cycles. Decompressed hibernation images contained zero secret markers after wiping and markers on all 258 managed pages after refusal. A Server probe withheld notifications. Windows 11 delivered S3 notifications to SYSTEM in Session 0 and a limited desktop process in Session 1. A physical Windows 10 22H2 desktop with VBS active completed S3, S4 via `shutdown /h`, refusal, 5 s callbacks before S3 and S4, and five consecutive S3 cycles. MSVC x64 builds with no `/W4` warnings and passes its unit tests. [Windows results](WINDOWS_TESTING.md#guest-results), [hardware results](WINDOWS_TESTING.md#hardware-results) | Modern Standby and its DAM budget, hybrid sleep, lid and power-button paths, a hibernation image read before resume on physical hardware (Windows 10 zeroes page data on resume), ARM64 and application-supplied events. |
+| macOS | No backend. | Validation requires Apple hardware or a macOS CI runner. Apple's license restricts macOS virtualization to Apple hardware. |
+
+Linux assurance work includes unit and mock-logind integration tests,
+ASan/UBSan, TSan, Valgrind, cppcheck, LTO wipe verification and 13 mutation
+tests. Windows assurance work includes static and DLL unit tests (MinGW and
+MSVC) and MinGW PowrProf wrapper tests. Fuzzing, an external security audit and
+benchmarks across multiple machines remain open.
+[Development tests](DEVELOPMENT.md)
+
+## Outside the project's scope
+
+Korsak excludes kernel drivers, a general-purpose allocator, polling, in-memory
+encryption, anti-debugging and automatic secret reconstruction. It leaves
+process-wide hardening (such as Linux `PR_SET_DUMPABLE` and `RLIMIT_CORE=0`, or
+Windows crash-dump and process-ACL policies) to the application. Its power
+backends neither block indefinitely nor veto sleep.

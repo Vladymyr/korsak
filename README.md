@@ -1,0 +1,90 @@
+# libkorsak
+
+libkorsak is a C11 library for keeping secrets in locked memory on Linux and Windows.
+It wipes allocations on free and shutdown. Before suspend or hibernation, Korsak asks
+the application to pause access so it can wipe the same pages in place. Locking keeps
+pages out of swap. Keeping a secret out of a hibernation image also requires a wipe
+that finishes before sleep. [Security guarantee](docs/DESIGN.md#security-guarantee)
+
+## Install
+
+Build from the repository root with a C11 compiler and CMake 3.16 or later.
+Korsak has no macOS backend.
+
+On Linux, install pthreads, pkg-config and the libsystemd development headers
+(`libsystemd-dev` on Ubuntu).
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix "$HOME/.local"
+```
+
+Windows 10 or later and Windows Server 2016 or later build natively with
+MinGW-w64 GCC from MSYS2 UCRT64, or with MSVC from Visual Studio 2022 and CMake
+3.21 or later. The Windows backend links PowrProf. For MinGW, in the MSYS2
+UCRT64 shell:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix install
+```
+
+For MSVC, in the x64 Native Tools Command Prompt for Visual Studio 2022:
+
+```cmd
+cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64
+cmake --build build-msvc --config Release
+cmake --install build-msvc --config Release --prefix install
+```
+
+The install contains `include/korsak.h`, these libraries, and `korsak.pc` in
+the library directory's `pkgconfig` subdirectory. On Windows the DLL goes to
+`bin/`, and `korsak.pc` lists `-lpowrprof` in `Libs.private`.
+
+| Toolchain | Static library | Shared library | Import library |
+| --- | --- | --- | --- |
+| Linux | `libkorsak.a` | `libkorsak.so` | none |
+| MinGW | `libkorsak.a` | `korsak.dll` | `libkorsak.dll.a` |
+| MSVC | `korsak.lib` | `korsak.dll` | `korsak_import.lib` |
+
+Define `KORSAK_SHARED` when compiling against the Windows DLL. The
+`korsak_shared` CMake target sets it for targets that link to it.
+
+## Wipe a key on session lock
+
+[examples/session_lock.c](examples/session_lock.c) guards a 32-byte key with a
+lock. The quiesce callback refuses immediately if a worker holds the lock.
+Otherwise it sets a flag that keeps workers out until resume. The build above
+compiles it, and CTest runs it. Run it on an awake system. With MSVC the
+program is `build-msvc\examples\Release\session_lock.exe`.
+
+```sh
+build/examples/session_lock
+```
+
+```text
+Session locked with wipe confirmed
+```
+
+For a session lock, send `SUSPEND` at lock and `RESUME` at unlock. Pair them
+immediately for a one-shot wipe. An application with several lock conditions
+sends one pair spanning the first lock to the last unlock. An OS suspend can
+overlap that interval. Korsak calls `on_resume` after both holds end.
+
+An accepted quiesce leaves the buffers zeroed even if the wipe ran late. In a
+real application, require reauthentication or rebuild the key before allowing
+workers to use it again. Keep larger data encrypted in ordinary memory and
+use the root key in place. Copies outside Korsak memory survive the wipe.
+
+## Documentation
+
+- [Public API and callback contract](include/korsak.h)
+- [Design decisions and source map](docs/DESIGN.md)
+- [Security limits and platform coverage](docs/LIMITATIONS.md)
+- [Development and automated tests](docs/DEVELOPMENT.md)
+- [Linux power tests](docs/LINUX_TESTING.md)
+- [Windows power tests](docs/WINDOWS_TESTING.md)
+
+Korsak is released under the [MIT License](LICENSE).

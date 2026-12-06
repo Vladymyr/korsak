@@ -1,0 +1,59 @@
+# --- Build trees -------------------------------------------------------------
+/build*/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+Testing/
+compile_commands.json
+.cache/
+
+# --- Compiled artifacts (POSIX + Windows/MinGW/MSVC) -------------------------
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.dSYM/
+
+# --- Crash/core dumps, profiling, sanitizer output ---------------------------
+core
+core.[0-9]*
+vgcore.*
+*.gcda
+*.gcno
+*.profraw
+perf.data*
+
+# --- VM and forensic artifacts (live in ~/korsak-vms, never in the repo) ----
+*.qcow2
+*.img
+*.iso
+*.raw
+*.elf
+*.vmem
+hiberfil.sys
+*.password
+id_ed25519*
+
+# --- Python harness ----------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# --- Editors / OS / local tool settings --------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+.claude/settings.local.json

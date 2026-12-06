@@ -1,0 +1,193 @@
+/*
+ * Korsak locks secret memory and wipes it on free, shutdown and supported
+ * pre-suspend events when the application quiesces. On Linux it also
+ * excludes allocations from process core dumps. See docs/DESIGN.md for
+ * the security guarantee and docs/LIMITATIONS.md for its limits.
+ */
+#ifndef KORSAK_INCLUDE_KORSAK_H_
+#define KORSAK_INCLUDE_KORSAK_H_
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_WIN32)
+/* Windows DLL consumers define KORSAK_SHARED. The shared CMake target sets it.
+ */
+#if defined(KORSAK_BUILDING) && defined(KORSAK_SHARED)
+#define KORSAK_API __declspec(dllexport)
+#elif defined(KORSAK_SHARED)
+#define KORSAK_API __declspec(dllimport)
+#else
+#define KORSAK_API
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#define KORSAK_API __attribute__((visibility("default")))
+#else
+#define KORSAK_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Status values are fixed by the ABI. */
+typedef enum korsak_status {
+  KORSAK_OK = 0,
+  KORSAK_ERR_INVALID = 1,     /* bad argument, zero size, unknown pointer */
+  KORSAK_ERR_NOMEM = 2,       /* memory or address space exhausted */
+  KORSAK_ERR_STATE = 3,       /* unavailable in the current lifecycle state,
+                                 in this callback or after fork (see init) */
+  KORSAK_ERR_SUSPENDING = 4,  /* allocation paused during a transition */
+  KORSAK_ERR_LOCK = 5,        /* memory locking failed (e.g. RLIMIT_MEMLOCK) */
+  KORSAK_ERR_NODUMP = 6,      /* core-dump exclusion failed */
+  KORSAK_ERR_BACKEND = 7,     /* OS power/thread backend failure */
+  KORSAK_ERR_UNSUPPORTED = 8, /* a required capability is unavailable */
+  KORSAK_ERR_QUIESCE_REFUSED = 9 /* on_quiesce refused an application event */
+} korsak_status;
+
+typedef enum korsak_event {
+  KORSAK_EVENT_SUSPEND = 1,
+  KORSAK_EVENT_RESUME = 2
+} korsak_event;
+
+/* Sanitization results. */
+typedef enum korsak_sanitize_result {
+  KORSAK_SANITIZE_NONE = 0,   /* no sanitization event observed since init */
+  KORSAK_SANITIZE_OK = 1,     /* all managed memory was zeroized and no
+                                 suspension happened before it finished */
+  KORSAK_SANITIZE_FAILED = 2, /* quiesce refused, sleep interrupted the wipe,
+                                 or the clock check failed */
+  KORSAK_SANITIZE_UNKNOWN = 3 /* a transition happened that Korsak could not
+                                 handle (missed pre-suspend signal, backend
+                                 lost mid-cycle). Never treat as OK. */
+} korsak_sanitize_result;
+
+/* Capabilities (bitmask). Queried live with korsak_capabilities(). */
+#define KORSAK_CAP_LOCK (1u << 0)         /* allocations are locked in RAM */
+#define KORSAK_CAP_NODUMP (1u << 1)       /* excluded from process core dumps */
+#define KORSAK_CAP_POWER_EVENTS (1u << 2) /* pre-suspend notifications live */
+#define KORSAK_CAP_SUSPEND_DELAY (1u << 3) /* OS suspend delay held now */
+
+/*
+ * Callback contract
+ *
+ * Supply both callbacks. Korsak serializes them. OS events use the Linux
+ * event thread or a Windows notification thread. korsak_notify calls them
+ * synchronously on its caller's thread. A pair can run on different threads.
+ * Use a gate flag and condition variable or a semaphore across the pair.
+ * Never hold a thread-owned lock across callbacks (including pthread_mutex,
+ * pthread_rwlock, SRWLOCK or std::mutex). Never wait for a thread entering
+ * korsak_notify or korsak_shutdown. Return normally from each callback.
+ * Exceptions, Rust panics and longjmp across a callback are unsupported.
+ *
+ * Either callback may call korsak_free, korsak_capabilities,
+ * korsak_last_sanitize and korsak_strerror. Of the callbacks, only on_resume
+ * may allocate. korsak_alloc in on_quiesce returns KORSAK_ERR_SUSPENDING.
+ * korsak_init, korsak_notify and korsak_shutdown in either callback return
+ * KORSAK_ERR_STATE.
+ *
+ * on_quiesce(user, timeout_ms) runs before a suspend, hibernation or
+ * application-requested wipe. Stop new sensitive operations and wait for
+ * outstanding accesses to finish. Synchronize with the workers so every
+ * completed access happens-before the callback returns. Keep managed memory
+ * untouched until on_resume or final shutdown. While quiescing or holding a
+ * transition, korsak_alloc returns KORSAK_ERR_SUSPENDING. korsak_free works.
+ *
+ * timeout_ms is the remaining quiesce budget. Windows estimates two seconds
+ * for the whole OS notification and reserves time to wipe before returning.
+ * A late return risks KORSAK_SANITIZE_FAILED. Return true to wipe every
+ * managed allocation, even if suspension has already occurred. To refuse,
+ * undo any partial pause before returning false. Korsak then leaves memory
+ * untouched and records KORSAK_SANITIZE_FAILED. An application refusal
+ * may have no matching resume.
+ *
+ * on_resume(user, result) runs when the last hold ends, including after an
+ * OS refusal. If backend loss releases the last hold, or an OS wake arrives
+ * with no hold, the callback receives KORSAK_SANITIZE_UNKNOWN. Managed memory
+ * may be accessed again at the same addresses. After an accepted quiesce,
+ * reconstruct secrets in the zeroed buffers. For any result other than
+ * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
+ */
+typedef bool (*korsak_quiesce_fn)(void* user, uint32_t timeout_ms);
+typedef void (*korsak_resume_fn)(void* user, korsak_sanitize_result result);
+
+typedef struct korsak_config {
+  korsak_quiesce_fn on_quiesce; /* required */
+  korsak_resume_fn on_resume;   /* required */
+  void* user;             /* callback context, valid until shutdown returns */
+  uint32_t required_caps; /* missing required bits give KORSAK_ERR_UNSUPPORTED.
+                             Unknown bits give KORSAK_ERR_INVALID. */
+  uint32_t flags;         /* reserved, must be 0 */
+} korsak_config;
+
+/* API */
+
+/* Start the single process instance and its power monitor. Thread-safe.
+ * Concurrent or repeated init returns KORSAK_ERR_STATE. Reinitialize after
+ * shutdown. Init can succeed without monitoring unless required_caps demands
+ * it. On Windows, setting up monitoring pins the containing module until exit.
+ * On Linux, a child forked during an active instance or its startup or
+ * teardown cannot use that instance or initialize a new one. It inherits
+ * no delay hold. A child forked while Korsak is fully shut down may init. */
+KORSAK_API korsak_status korsak_init(const korsak_config* config);
+
+/* Allocate size bytes of zero-filled, page-aligned, locked memory.
+ * Linux requires process core-dump exclusion. Windows has no per-region
+ * equivalent and never advertises KORSAK_CAP_NODUMP. Failure to apply a
+ * required protection fails the allocation. A Windows working-set quota
+ * failure returns KORSAK_ERR_LOCK. The application owns the quota.
+ * On failure, set *out to NULL if out is non-NULL. Thread-safe. */
+KORSAK_API korsak_status korsak_alloc(size_t size, void** out);
+
+/* Wipe and release ptr. The caller must first stop other accesses to it.
+ * NULL returns KORSAK_OK in every state. Other pointers return
+ * KORSAK_ERR_STATE when Korsak is not initialized or in a fork child. An
+ * unknown or already freed pointer returns KORSAK_ERR_INVALID and is not
+ * dereferenced. Thread-safe. */
+KORSAK_API korsak_status korsak_free(void* ptr);
+
+/* Forward an application power or session event even if KORSAK_CAP_POWER_EVENTS
+ * is clear. Calls are thread-safe and serialized with OS events.
+ *
+ * SUSPEND acquires the single application hold. It reuses a completed wipe
+ * under an existing hold or calls on_quiesce with budget_ms and wipes on
+ * acceptance before returning. KORSAK_OK means the application holds the
+ * transition. Query korsak_last_sanitize() to check whether the wipe was
+ * timely. KORSAK_ERR_QUIESCE_REFUSED leaves memory untouched and adds no hold.
+ *
+ * RESUME ignores budget_ms and releases the application hold. It calls
+ * on_resume only when no OS hold remains. For a one-shot wipe, send RESUME
+ * after a successful SUSPEND. Duplicate SUSPEND and unmatched RESUME return
+ * KORSAK_ERR_STATE. An unknown event returns KORSAK_ERR_INVALID. Shutdown
+ * may cancel a SUSPEND in progress with KORSAK_ERR_STATE. */
+KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
+
+/* Stop new events, discard outstanding holds and wait for callbacks already
+ * admitted. An admitted on_resume may still allocate until it returns.
+ * Stop monitoring, release OS resources, then wipe and release remaining
+ * allocations. The caller must ensure other threads have stopped accessing
+ * managed memory. Concurrent lifecycle calls return KORSAK_ERR_STATE. */
+KORSAK_API korsak_status korsak_shutdown(void);
+
+/* Return the live KORSAK_CAP_* bitmask without locking. Returns 0 before
+ * init, after shutdown or in a child forked from an active instance.
+ * Windows never advertises KORSAK_CAP_SUSPEND_DELAY. */
+KORSAK_API uint32_t korsak_capabilities(void);
+
+/* Return the latest sanitization result, or KORSAK_SANITIZE_NONE if none
+ * since init, after shutdown or in a child forked from an active instance.
+ * While active, a clock check can report KORSAK_SANITIZE_UNKNOWN for a sleep
+ * that bypassed notification (such as a direct /sys/power/state write).
+ * The query preserves memory and the awake clock baseline. Thread-safe and
+ * callable from callbacks. */
+KORSAK_API korsak_sanitize_result korsak_last_sanitize(void);
+
+/* Static, human-readable description of a status code. Never NULL. */
+KORSAK_API const char* korsak_strerror(korsak_status status);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // KORSAK_INCLUDE_KORSAK_H_

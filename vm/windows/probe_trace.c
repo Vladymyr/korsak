@@ -1,0 +1,120 @@
+/* Linked only into the VM probe. Measure the live PowrProf callback and the
+ * real zeroing calls while leaving the production library uninstrumented. */
+#include "internal.h"
+#include "platform.h"
+
+#include <inttypes.h>
+#include <powerbase.h>
+#include <stdio.h>
+#include <string.h>
+
+struct subscription {
+  ULONG(CALLBACK* callback)(void*, ULONG, void*);
+  void* context;
+};
+
+struct wipe_trace {
+  unsigned blocks;
+  uint64_t wipe_ticks;
+};
+
+static struct subscription original;
+static HANDLE serial = INVALID_HANDLE_VALUE;
+static bool omit_power_delivery;
+static LARGE_INTEGER counter_frequency;
+static KORSAK_THREAD_LOCAL struct wipe_trace* active_trace;
+
+extern DWORD(WINAPI* __real___imp_PowerRegisterSuspendResumeNotification)(
+    DWORD, HANDLE, PHPOWERNOTIFY);
+extern void __real_korsak_mem_zero(const struct korsak_block*);
+
+static uint64_t unix_usec(void) {
+  FILETIME time;
+  GetSystemTimePreciseAsFileTime(&time);
+  uint64_t ticks = ((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime;
+  return (ticks - UINT64_C(116444736000000000)) / 10u;
+}
+
+void __wrap_korsak_mem_zero(const struct korsak_block* block) {
+  struct wipe_trace* trace = active_trace;
+  LARGE_INTEGER start, end;
+  if (!trace) {
+    __real_korsak_mem_zero(block);
+    return;
+  }
+  QueryPerformanceCounter(&start);
+  __real_korsak_mem_zero(block);
+  QueryPerformanceCounter(&end);
+  trace->wipe_ticks += (uint64_t)(end.QuadPart - start.QuadPart);
+  ++trace->blocks;
+}
+
+static ULONG CALLBACK trace_notification(void* context, ULONG event,
+                                         void* setting) {
+  const struct subscription* subscription = context;
+  uint64_t entry = unix_usec();
+  struct wipe_trace trace = {0};
+  bool suspend = event == PBT_APMSUSPEND;
+  bool power_event = suspend || event == PBT_APMRESUMEAUTOMATIC ||
+                     event == PBT_APMRESUMESUSPEND;
+  bool delivered = !omit_power_delivery || !power_event;
+  ULONG status = ERROR_SUCCESS;
+  if (delivered) {
+    active_trace = suspend ? &trace : NULL;
+    status = subscription->callback(subscription->context, event, setting);
+    active_trace = NULL;
+  }
+  if (power_event) {
+    uint64_t returned = unix_usec();
+    if (trace.blocks && serial != INVALID_HANDLE_VALUE) {
+      static const char message[] = "KORSAK-WIPED\r\n";
+      DWORD written;
+      WriteFile(serial, message, sizeof(message) - 1, &written, NULL);
+    }
+    uint64_t wipe_100ns =
+        10000000u * trace.wipe_ticks / (uint64_t)counter_frequency.QuadPart;
+    printf("EVENT=OS_NOTIFY event=%lu tid=%lu entry_unix_us=%" PRIu64
+           " return_unix_us=%" PRIu64
+           " delivered=%d blocks=%u wipe_100ns=%" PRIu64 "\n",
+           event, GetCurrentThreadId(), entry, returned, delivered,
+           trace.blocks, wipe_100ns);
+    fflush(stdout);
+  }
+  return status;
+}
+
+static void open_serial(void) {
+  serial = CreateFileW(L"\\\\.\\COM1", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0,
+                       NULL);
+  if (serial != INVALID_HANDLE_VALUE) {
+    DCB config = {.DCBlength = sizeof(config)};
+    if (GetCommState(serial, &config)) {
+      config.BaudRate = CBR_115200;
+      config.ByteSize = 8;
+      config.Parity = NOPARITY;
+      config.StopBits = ONESTOPBIT;
+      SetCommState(serial, &config);
+    }
+  } else {
+    printf("EVENT=SERIAL_OPEN_FAILED winerror=%lu\n", GetLastError());
+    fflush(stdout);
+  }
+}
+
+DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
+    DWORD flags, HANDLE recipient, PHPOWERNOTIFY registration) {
+  QueryPerformanceFrequency(&counter_frequency);
+  omit_power_delivery =
+      GetEnvironmentVariableW(L"KORSAK_TRACE_DROP", NULL, 0) != 0;
+  if (GetEnvironmentVariableW(L"KORSAK_TRACE_COM1", NULL, 0) != 0) {
+    open_serial();
+  }
+  memcpy(&original, recipient, sizeof(original));
+  struct subscription trace = {.callback = trace_notification,
+                               .context = &original};
+  return __real___imp_PowerRegisterSuspendResumeNotification(flags, &trace,
+                                                             registration);
+}
+
+DWORD(WINAPI* __wrap___imp_PowerRegisterSuspendResumeNotification)
+(DWORD, HANDLE, PHPOWERNOTIFY) = __wrap_PowerRegisterSuspendResumeNotification;

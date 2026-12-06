@@ -1,0 +1,204 @@
+# Linux power tests
+
+The [automated Linux suite](DEVELOPMENT.md#linux) exercises power notifications with mock logind.
+QEMU/KVM Ubuntu guests exercise real logind transitions into ACPI deep sleep (S3) and
+hibernation (S4) so the host can scan suspended RAM and uncompressed swap.
+Tests on physical Linux hardware exercise the machine's firmware and drivers and check
+the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
+
+## Results
+
+These results come from pre-1.0 development builds and have not been rerun on 1.0.
+Version 1.0 also fixes two cases found in a later audit: starting Korsak while the
+system is already preparing to sleep, and `korsak_last_sanitize` returning the
+previous instance's result after shutdown.
+
+### Guest results
+
+| Scenario | Secret / control hits | Probe or OS observation |
+| --- | --- | --- |
+| S1, suspend | 0 / 2,099 in RAM | `OK`, managed buffers zero, control intact, inhibitor reacquired. |
+| S2, hibernate | 0 / 2,099 in swap | Same boot ID and probe PID after resume from disk. `OK`, buffers zero, inhibitor reacquired. |
+| S3, ten S3 cycles | 0 secret hits in all dumps, at least 2,099 control hits per dump | All ten returned `OK` with zero buffers in the same process. |
+| S4, overrun | 34,852 / 2,099 in RAM | With a 2 s limit the probe received 1,949 ms. Quiesce took 4,000 ms on the monotonic clock and 38,020 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
+| S5, direct `/sys/power/state` suspend | No image scan | No callbacks. Querying the result after wake changed `NONE -> UNKNOWN` once the clock offset had grown by more than 1 s. |
+| S6, refused quiesce | 34,969 / 2,111 in RAM | `FAILED`, secret intact on resume. |
+| S7, suspend-then-hibernate | 0 / 2,102 in S3 RAM and 0 / 2,102 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
+| S8, application hold across S3 | 0 / 2,099 in RAM | Sleep announcement to inhibitor release took 1.4 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
+
+| Interval (ms) | S1 | S2 | S3, ten cycles (min / median / max) | S7 |
+| --- | ---: | ---: | ---: | ---: |
+| `PrepareForSleep` send log to quiesce entry | 0.223 | 0.327 | 0.130 / 0.299 / 3.835 | 0.333 |
+| Quiesce callback | 0.009 | 0.008 | about 0.01 | 0.010 |
+| Quiesce return to inhibitor release (includes wipe) | 0.474 | 0.330 | 0.079 / 0.535 / 1.071 | 5.873 |
+| Sleep announcement to inhibitor release | 0.706 | 0.665 | 0.388 / 1.042 / 4.203 | 6.216 |
+| Wake signal to resume callback (includes inhibitor reacquisition) | 5.165 | 1.895 | unreported | 50.469 |
+
+Counts are full marker occurrences in each image. The probe wrote the secret marker
+directly into managed buffers of 64 B, 4 KiB and 1 MiB (1,032 KiB after page rounding).
+A 64 KiB heap buffer held the control marker. The probe logged each marker's prefix
+and random hex suffix separately to avoid putting a full marker in the log.
+
+S1 through S7 were measured on a pre-1.0 build without `korsak_notify` and passed
+again on a later one that had it. S8 also ran on a build with `korsak_notify`.
+The Ubuntu 24.04 guest ran kernel `6.8.0-147-generic` and systemd `255.4-1ubuntu8.19`
+on QEMU 8.2.2 q35. `/sys/power/state` offered `freeze mem disk` and `mem_sleep`
+showed `s2idle [deep]`. Logind reported suspend, hibernate, hybrid sleep and
+suspend-then-hibernate available to root and `challenge` to the SSH user.
+Polkit granted `org.freedesktop.login1.inhibit-delay-sleep` to non-session user
+`korsaktest` (UID 1001). The probe reported `caps=0xf`.
+
+### Hardware results
+
+| Test | Result |
+| --- | --- |
+| `rtcwake -m no -s 25 && systemctl suspend` | A keypress woke the laptop at 12.2 s. With a 5 s logind delay limit, the callback received 4,950 ms. The probe reported `OK`, all managed buffers zero and the control intact. The probe reacquired the delay inhibitor. |
+| Direct `/sys/power/state` suspend | The proprietary NVIDIA driver aborted suspend with `nv_pmops_suspend returns -5` because this path skipped `nvidia-suspend.service`. The aborted attempt produced no false `UNKNOWN`. S5 recorded the completed logind bypass in the guest. |
+
+A laptop with an NVIDIA dGPU ran Ubuntu 24.04, kernel 7.0 and systemd 255 with
+`s2idle [deep]`. An unprivileged desktop user ran the probe
+from a pre-1.0 build and inspected memory inside the process after wake.
+
+## Run the guest tests
+
+Use a Linux host with read/write access to `/dev/kvm`, Git, QEMU (`qemu-system-x86`
+and `qemu-utils`), OVMF, `cloud-image-utils` (`cloud-localds`), Python 3, OpenSSH
+client and curl. Provisioning needs network access. Run from the repository root as
+a regular user. The scripts issue power commands inside the guest over SSH.
+
+```sh
+export KORSAK_REPO="$PWD"
+vm/linux/setup.sh
+vm/linux/sync_build.sh
+vm/linux/run_scenarios.sh all
+vm/linux/vm.sh stop
+vm/linux/vm.sh status
+```
+
+The guest defaults to 1,536 MiB RAM and two vCPUs. `KORSAK_VM_MEM_MB` allows up to
+2,048 MiB. The state directory defaults to `~/korsak-vms/linux/` and can be set with
+`KORSAK_VM_DIR`. Allow space for a 12 GiB root overlay, a 3 GiB raw swap disk and the
+retained RAM dumps (about 1.6 GB each at the default memory size).
+`vm/linux/setup.sh --recreate` replaces the guest disks and retains the downloaded
+Ubuntu 24.04 base image.
+
+The [guest build](../vm/linux/sync_build.sh) archives the library from Git `HEAD`,
+copies the [probe](../tests/vm/korsak_vmprobe.c) from the working tree and installs
+it at `/usr/local/bin/korsak_vmprobe` inside the guest.
+To select scenarios, pass their names, for example `vm/linux/run_scenarios.sh env s4 s8`.
+The [scenario script](../vm/linux/run_scenarios.sh) saves `results.tsv`, probe logs,
+logind journals and dumps under `runs/<run-id>/` in the state directory.
+The [QMP client](../vm/common/qmp.py) dumps RAM and counts markers. The
+[timing parser](../vm/linux/parse_timings.py) matches probe timestamps to logind's debug journal.
+
+- Use OVMF for repeated S3. With SeaBIOS on QEMU 8.2 q35, the first wake reset
+  ICH9's `PMBASE` and `ACPI_CNTL`. Later suspend attempts returned in about 0.2 ms.
+  OVMF restored `PMBASE=0x600` on wake.
+- Check the guest kernel command line for `resume=/dev/vdb hibernate=nocompress mem_sleep_default=deep`.
+  The raw swap scan requires uncompressed hibernation.
+- Ubuntu's `unattended-upgrades-logind-maxdelay.conf` set `InhibitDelayMaxSec` to
+  30 s. The systemd default is 5 s. S4 installs the later `zz-korsak-test.conf`
+  and checks `InhibitDelayMaxUSec=2000000`.
+- User processes stay frozen across the intermediate wake in suspend-then-hibernate.
+  QEMU's 1 s RTC resolution can wake the guest before the 5 s timer expires.
+  S7 temporarily disables RTC wake for `00:04` and issues QMP wake after
+  `HibernateDelaySec=5s` so the guest proceeds to S4.
+
+## Run the hardware tests
+
+Run on a physical Linux test machine and save open work before starting.
+Check that logind is active and the target sleep state is available. Hibernation
+requires configured swap and resume. With 4 KiB pages the probe needs 1,032 KiB
+of locked memory.
+
+### Start the probe
+
+```sh
+systemctl is-active systemd-logind
+cat /sys/power/state /sys/power/mem_sleep /sys/power/disk
+ulimit -l
+busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager InhibitDelayMaxUSec
+```
+
+From the repository root, build and run the probe with the [Linux dependencies](../README.md#install).
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target korsak_static
+cc -std=c11 -O2 -Wall -Wextra -Iinclude tests/vm/korsak_vmprobe.c \
+    build/libkorsak.a $(pkg-config --libs libsystemd) -pthread -o build/korsak_vmprobe
+build/korsak_vmprobe --require-all-caps
+```
+
+Wait for `EVENT=READY` with `caps=0xf`. In a second terminal, run
+`systemd-inhibit --list`. Match the probe's PID to the `korsak` entry for `sleep`
+in `delay` mode with reason `Zeroizing sensitive memory`.
+
+### Inspect the mapping
+
+Set `pid` to the PID in the ready line and `address` to the hex address from
+`buf0`, without the trailing `:64`. Read the mapping containing that address.
+
+```sh
+python3 - "$pid" "$address" <<'PY'
+import re
+import sys
+
+pid, address = int(sys.argv[1]), int(sys.argv[2], 16)
+found = False
+with open(f"/proc/{pid}/smaps") as smaps:
+    for line in smaps:
+        bounds = re.match(r"^([0-9a-f]+)-([0-9a-f]+) ", line)
+        if bounds:
+            if found:
+                break
+            start, end = (int(value, 16) for value in bounds.groups())
+            found = start <= address < end
+        if found and (bounds or line.startswith(("Locked:", "VmFlags:"))):
+            print(line, end="")
+if not found:
+    sys.exit("Allocation address missing from smaps")
+PY
+```
+
+`Locked:` should cover at least the allocation rounded up to a page, and
+`VmFlags:` should contain `dd`. For an optional core-dump check, run these
+commands in a temporary directory under an account permitted to trace the probe.
+
+```sh
+gcore -o demo.core "$pid"
+readelf -Wl "demo.core.$pid"
+```
+
+Check that the managed address falls outside every `LOAD` segment's file-backed
+range (`VirtAddr <= address < VirtAddr + FileSiz`).
+
+### Exercise power transitions
+
+Leave the probe running and issue one command at a time in the second terminal.
+
+| Command | Check after wake |
+| --- | --- |
+| `systemctl suspend` | `EVENT=QUIESCE_RETURN` records `return=true`. At `EVENT=RESUME_ENTER`, expect `result=OK last_sanitize=OK`, `all_zero=1` and `control_intact=1`. Recheck the delay inhibitor. Repeat the cycle to verify rearming. |
+| `systemctl hibernate` | Power on and resume from disk. Expect the same probe PID and resume checks. |
+| `systemctl hybrid-sleep` | On a machine that supports hybrid sleep, check the same resume fields. |
+
+To test refusal, stop the probe with Ctrl-C and restart it with
+`build/korsak_vmprobe --require-all-caps --refuse`. Suspend and wake.
+Expect `return=false`, followed by `result=FAILED last_sanitize=FAILED`,
+`all_zero=0` and `secret_intact=1`.
+
+For an overrun, restart with `build/korsak_vmprobe --require-all-caps --slow-ms 8000`
+for a 5 s logind limit. For a 30 s limit, use `--slow-ms 33000`. Suspend when the
+probe is ready and wake after at least 5 s asleep. Check that the callback returns
+true and the probe reports `all_zero=1` with `result=FAILED`. Sleep before the wipe
+increases `CLOCK_BOOTTIME - CLOCK_MONOTONIC` beyond the 50 ms tolerance.
+See [power notification limits](LIMITATIONS.md#power-notifications).
+
+Press Ctrl-C to finish. Expect `EVENT=SHUTDOWN` with `status=0`, exit status zero
+and no inhibitor for that PID.
+
+Record the machine and GPU, distribution, kernel and systemd versions, sleep states,
+probe commit and logind delay limit. For each transition, save the probe log and note
+how the machine woke, time asleep, callback budget, resume result and inhibitor status.

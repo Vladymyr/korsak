@@ -1,0 +1,448 @@
+/* Drive the production callback with synthetic PowrProf notifications. */
+#include "korsak.h"
+
+#include <windows.h>
+#include <powerbase.h>
+#include <process.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr)                                                     \
+  do {                                                                  \
+    if (!(expr)) {                                                      \
+      fprintf(stderr, "%s:%d: %s failed\n", __FILE__, __LINE__, #expr); \
+      exit(EXIT_FAILURE);                                               \
+    }                                                                   \
+  } while (0)
+
+enum { BLOCK_SIZE = 64, WAIT_MS = 5000, APP_BUDGET = 321 };
+static const DWORD callback_flag = 2;
+
+struct notification {
+  ULONG(CALLBACK* callback)(void*, ULONG, void*);
+  void* context;
+};
+
+static struct notification g_notification;
+static bool g_suspend_on_register;
+static bool g_registration_fails;
+static ULONGLONG g_added_sleep_ms;
+
+static void send_event(struct notification notification, ULONG event) {
+  CHECK(notification.callback(notification.context, event, NULL) ==
+        ERROR_SUCCESS);
+}
+
+DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
+    DWORD flags, HANDLE recipient, PHPOWERNOTIFY registration) {
+  CHECK(flags == callback_flag);
+  if (g_registration_fails) {
+    return ERROR_ACCESS_DENIED;
+  }
+  memcpy(&g_notification, recipient, sizeof(g_notification));
+  *registration = &g_notification;
+  if (g_suspend_on_register) {
+    send_event(g_notification, PBT_APMSUSPEND);
+  }
+  return ERROR_SUCCESS;
+}
+
+DWORD WINAPI
+__wrap_PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY registration) {
+  CHECK(registration == &g_notification);
+  /* Model a notification racing unregistration. */
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  return ERROR_SUCCESS;
+}
+
+DWORD(WINAPI* __wrap___imp_PowerRegisterSuspendResumeNotification)
+(DWORD, HANDLE, PHPOWERNOTIFY) = __wrap_PowerRegisterSuspendResumeNotification;
+DWORD(WINAPI* __wrap___imp_PowerUnregisterSuspendResumeNotification)
+(HPOWERNOTIFY) = __wrap_PowerUnregisterSuspendResumeNotification;
+
+/* Simulated awake time advances both clocks. g_preempt_reads makes that many
+ * following biased reads each lose PREEMPT_MS to preemption right after the
+ * read, before the next unbiased read. */
+enum { PREEMPT_MS = 64 };
+static ULONGLONG g_added_awake_ms;
+static unsigned g_preempt_reads;
+
+extern ULONGLONG(WINAPI* __real___imp_GetTickCount64)(void);
+extern BOOL(WINAPI* __real___imp_QueryUnbiasedInterruptTime)(PULONGLONG);
+
+static ULONGLONG WINAPI uptime_with_simulated_sleep(void) {
+  ULONGLONG now =
+      __real___imp_GetTickCount64() + g_added_awake_ms + g_added_sleep_ms;
+  if (g_preempt_reads > 0) {
+    --g_preempt_reads;
+    g_added_awake_ms += PREEMPT_MS;
+  }
+  return now;
+}
+
+static BOOL WINAPI awake_time_with_simulated_preemption(PULONGLONG ticks) {
+  if (!__real___imp_QueryUnbiasedInterruptTime(ticks)) {
+    return FALSE;
+  }
+  *ticks += g_added_awake_ms * 10000u; /* 100 ns units */
+  return TRUE;
+}
+
+ULONGLONG(WINAPI* __wrap___imp_GetTickCount64)
+(void) = uptime_with_simulated_sleep;
+BOOL(WINAPI* __wrap___imp_QueryUnbiasedInterruptTime)
+(PULONGLONG) = awake_time_with_simulated_preemption;
+
+struct callbacks {
+  unsigned quiesces;
+  unsigned resumes;
+  korsak_sanitize_result result;
+  bool accept;
+  bool app_quiesce;
+  DWORD quiesce_thread;
+  DWORD resume_thread;
+  ULONGLONG sleep_in_quiesce_ms;
+  HANDLE quiesce_entered;
+  HANDLE quiesce_continue;
+};
+
+static bool on_quiesce(void* user, uint32_t timeout_ms) {
+  struct callbacks* state = user;
+  ++state->quiesces;
+  state->quiesce_thread = GetCurrentThreadId();
+  if (state->app_quiesce) {
+    CHECK(timeout_ms == APP_BUDGET);
+  } else {
+    CHECK(timeout_ms > 0 && timeout_ms <= 1950);
+  }
+  CHECK(korsak_init(NULL) == KORSAK_ERR_STATE);
+  CHECK(korsak_shutdown() == KORSAK_ERR_STATE);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_ERR_STATE);
+  void* out;
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+  if (state->quiesce_entered) {
+    CHECK(SetEvent(state->quiesce_entered));
+    CHECK(WaitForSingleObject(state->quiesce_continue, WAIT_MS) ==
+          WAIT_OBJECT_0);
+  }
+  if (state->sleep_in_quiesce_ms) {
+    g_added_sleep_ms += state->sleep_in_quiesce_ms;
+  }
+  return state->accept;
+}
+
+static void on_resume(void* user, korsak_sanitize_result result) {
+  struct callbacks* state = user;
+  ++state->resumes;
+  state->resume_thread = GetCurrentThreadId();
+  state->result = result;
+  CHECK(korsak_shutdown() == KORSAK_ERR_STATE);
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, 0) == KORSAK_ERR_STATE);
+  void* block;
+  CHECK(korsak_alloc(1, &block) == KORSAK_OK);
+  CHECK(korsak_free(block) == KORSAK_OK);
+}
+
+static unsigned WINAPI suspend_worker(void* arg) {
+  (void)arg;
+  send_event(g_notification, PBT_APMSUSPEND);
+  return 0;
+}
+
+static unsigned WINAPI app_suspend_worker(void* arg) {
+  korsak_status expected = *(korsak_status*)arg;
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == expected);
+  return 0;
+}
+
+static unsigned WINAPI shutdown_worker(void* arg) {
+  (void)arg;
+  CHECK(korsak_shutdown() == KORSAK_OK);
+  return 0;
+}
+
+static void verify_shutdown_during_quiesce(struct callbacks* state) {
+  state->quiesce_entered = CreateEventW(NULL, TRUE, FALSE, NULL);
+  state->quiesce_continue = CreateEventW(NULL, TRUE, FALSE, NULL);
+  CHECK(state->quiesce_entered && state->quiesce_continue);
+  korsak_status expected = KORSAK_ERR_STATE;
+  HANDLE suspend = (HANDLE)_beginthreadex(
+      NULL, 0, state->app_quiesce ? app_suspend_worker : suspend_worker,
+      &expected, 0, NULL);
+  CHECK(suspend &&
+        WaitForSingleObject(state->quiesce_entered, WAIT_MS) == WAIT_OBJECT_0);
+  HANDLE os = NULL;
+  if (state->app_quiesce && (korsak_capabilities() & KORSAK_CAP_POWER_EVENTS)) {
+    os = (HANDLE)_beginthreadex(NULL, 0, suspend_worker, NULL, 0, NULL);
+    CHECK(os && WaitForSingleObject(os, 25) == WAIT_TIMEOUT);
+  }
+  HANDLE stop = (HANDLE)_beginthreadex(NULL, 0, shutdown_worker, NULL, 0, NULL);
+  CHECK(stop);
+
+  ULONGLONG deadline = GetTickCount64() + WAIT_MS;
+  for (;;) {
+    void* out;
+    korsak_status status = korsak_alloc(1, &out);
+    if (status == KORSAK_ERR_STATE) {
+      break;
+    }
+    CHECK(status == KORSAK_ERR_SUSPENDING && GetTickCount64() < deadline);
+    Sleep(1);
+  }
+  CHECK(WaitForSingleObject(stop, 0) == WAIT_TIMEOUT);
+  if (os) {
+    CHECK(WaitForSingleObject(os, 0) == WAIT_TIMEOUT);
+  }
+  CHECK(SetEvent(state->quiesce_continue));
+  CHECK(WaitForSingleObject(suspend, WAIT_MS) == WAIT_OBJECT_0);
+  if (os) {
+    CHECK(WaitForSingleObject(os, WAIT_MS) == WAIT_OBJECT_0 && CloseHandle(os));
+  }
+  CHECK(WaitForSingleObject(stop, WAIT_MS) == WAIT_OBJECT_0);
+  CHECK(CloseHandle(suspend) && CloseHandle(stop));
+  CHECK(CloseHandle(state->quiesce_entered) &&
+        CloseHandle(state->quiesce_continue));
+  state->quiesce_entered = NULL;
+  state->quiesce_continue = NULL;
+}
+
+static void verify_application_events(void) {
+  struct callbacks state = {.app_quiesce = true};
+  korsak_config config = {.on_quiesce = on_quiesce,
+                          .on_resume = on_resume,
+                          .user = &state,
+                          .required_caps = KORSAK_CAP_LOCK};
+  g_registration_fails = true;
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  CHECK(!(korsak_capabilities() & KORSAK_CAP_POWER_EVENTS));
+  CHECK(korsak_notify((korsak_event)0, 0) == KORSAK_ERR_INVALID);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_ERR_STATE);
+  unsigned char zero[BLOCK_SIZE] = {0};
+  void* block;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  memset(block, 0xa5, BLOCK_SIZE);
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) ==
+        KORSAK_ERR_QUIESCE_REFUSED);
+  CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_FAILED);
+  CHECK(((unsigned char*)block)[0] == 0xa5);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_ERR_STATE);
+
+  state.accept = true;
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_ERR_STATE);
+  void* out;
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, UINT32_MAX) == KORSAK_OK);
+  CHECK(state.quiesces == 2 && state.resumes == 1 &&
+        state.result == KORSAK_SANITIZE_OK);
+  CHECK(state.quiesce_thread == GetCurrentThreadId() &&
+        state.resume_thread == GetCurrentThreadId());
+
+  verify_shutdown_during_quiesce(&state);
+  CHECK(state.quiesces == 3 && state.resumes == 1);
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_ERR_STATE);
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
+  CHECK(korsak_shutdown() == KORSAK_OK);
+  CHECK(state.quiesces == 4 && state.resumes == 1);
+  g_registration_fails = false;
+}
+
+static void verify_shared_holds(void) {
+  struct callbacks state = {.accept = true, .app_quiesce = true};
+  korsak_config config = {.on_quiesce = on_quiesce,
+                          .on_resume = on_resume,
+                          .user = &state,
+                          .required_caps = KORSAK_CAP_POWER_EVENTS};
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  {
+    /* User presence after an unattended wake that predates init is not
+     * a new wake: no on_resume, result stays NONE. */
+    unsigned resumes_before = state.resumes;
+    send_event(g_notification, PBT_APMRESUMESUSPEND);
+    CHECK(state.resumes == resumes_before);
+    CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_NONE);
+  }
+  unsigned char zero[BLOCK_SIZE] = {0};
+  void *block, *out;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  memset(block, 0xa5, BLOCK_SIZE);
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  g_added_sleep_ms += 1500;
+  send_event(g_notification, PBT_APMSUSPEND);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.quiesces == 1 && state.resumes == 0);
+  CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_OK);
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
+  CHECK(state.resumes == 1 && state.result == KORSAK_SANITIZE_OK);
+
+  state.app_quiesce = false;
+  state.accept = false;
+  memset(block, 0xa5, BLOCK_SIZE);
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_FAILED);
+  state.app_quiesce = true;
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) ==
+        KORSAK_ERR_QUIESCE_REFUSED);
+  CHECK(((unsigned char*)block)[0] == 0xa5);
+  state.accept = true;
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
+  CHECK(state.quiesces == 4 && state.resumes == 1);
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+  g_added_sleep_ms += 1500;
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 2 && state.result == KORSAK_SANITIZE_OK);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 2 && state.result == KORSAK_SANITIZE_OK);
+
+  state.quiesce_entered = CreateEventW(NULL, TRUE, FALSE, NULL);
+  state.quiesce_continue = CreateEventW(NULL, TRUE, FALSE, NULL);
+  CHECK(state.quiesce_entered && state.quiesce_continue);
+  korsak_status expected = KORSAK_OK;
+  HANDLE app =
+      (HANDLE)_beginthreadex(NULL, 0, app_suspend_worker, &expected, 0, NULL);
+  CHECK(app &&
+        WaitForSingleObject(state.quiesce_entered, WAIT_MS) == WAIT_OBJECT_0);
+  HANDLE os = (HANDLE)_beginthreadex(NULL, 0, suspend_worker, NULL, 0, NULL);
+  CHECK(os && WaitForSingleObject(os, 25) == WAIT_TIMEOUT);
+  CHECK(SetEvent(state.quiesce_continue));
+  CHECK(WaitForSingleObject(app, WAIT_MS) == WAIT_OBJECT_0);
+  CHECK(WaitForSingleObject(os, WAIT_MS) == WAIT_OBJECT_0);
+  CHECK(CloseHandle(app) && CloseHandle(os));
+  CHECK(CloseHandle(state.quiesce_entered) &&
+        CloseHandle(state.quiesce_continue));
+  state.quiesce_entered = NULL;
+  state.quiesce_continue = NULL;
+  CHECK(state.quiesces == 5 && state.resumes == 2);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 2);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
+  CHECK(state.resumes == 3 && state.result == KORSAK_SANITIZE_OK);
+  verify_shutdown_during_quiesce(&state);
+  CHECK(state.quiesces == 6 && state.resumes == 3);
+}
+
+static void verify_stale_user_resume(void) {
+  struct callbacks state = {.accept = true};
+  korsak_config config = {
+      .on_quiesce = on_quiesce,
+      .on_resume = on_resume,
+      .user = &state,
+      .required_caps = KORSAK_CAP_LOCK | KORSAK_CAP_POWER_EVENTS};
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  unsigned char zero[BLOCK_SIZE] = {0};
+  void *block, *out;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  memset(block, 0xa5, BLOCK_SIZE);
+
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(state.quiesces == 1 && state.resumes == 0);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+
+  /* A stale user-presence event from an earlier wake arrives before this
+   * suspend has actually slept: keep secrets wiped and stay in transition. */
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 0);
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+
+  g_added_sleep_ms += 5000;
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 1 && state.result == KORSAK_SANITIZE_OK);
+
+  /* Preemption right after each biased read of the suspend sample must not
+   * lower its baseline and make the same stale event look like sleep. The
+   * backend's suspend sample makes the first four biased reads. */
+  memset(block, 0xa5, BLOCK_SIZE);
+  g_preempt_reads = 4;
+  send_event(g_notification, PBT_APMSUSPEND);
+  g_preempt_reads = 0;
+  CHECK(state.quiesces == 2 && state.resumes == 1);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 1);
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+
+  g_added_sleep_ms += 5000;
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 2);
+  CHECK(korsak_shutdown() == KORSAK_OK);
+}
+
+int main(void) {
+  struct callbacks state = {.accept = true};
+  korsak_config config = {
+      .on_quiesce = on_quiesce,
+      .on_resume = on_resume,
+      .user = &state,
+      .required_caps = KORSAK_CAP_LOCK | KORSAK_CAP_POWER_EVENTS};
+  g_registration_fails = true;
+  CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED);
+  g_registration_fails = false;
+  g_suspend_on_register = true;
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  g_suspend_on_register = false;
+  CHECK(korsak_capabilities() == (KORSAK_CAP_LOCK | KORSAK_CAP_POWER_EVENTS));
+  void* block;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_ERR_SUSPENDING);
+  CHECK(state.quiesces == 0);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 1 && state.result == KORSAK_SANITIZE_UNKNOWN);
+
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  unsigned char dirty[BLOCK_SIZE], zero[BLOCK_SIZE] = {0};
+  memset(dirty, 0xA5, sizeof(dirty));
+  memcpy(block, dirty, sizeof(dirty));
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.quiesces == 1 && state.resumes == 2 &&
+        state.result == KORSAK_SANITIZE_OK);
+
+  state.accept = false;
+  memcpy(block, dirty, sizeof(dirty));
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(memcmp(block, dirty, sizeof(dirty)) == 0);
+  g_added_sleep_ms += 1500;
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 3 && state.result == KORSAK_SANITIZE_FAILED);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.quiesces == 2 && state.resumes == 3 &&
+        state.result == KORSAK_SANITIZE_FAILED);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 4 && state.result == KORSAK_SANITIZE_UNKNOWN);
+
+  state.accept = true;
+  state.sleep_in_quiesce_ms = 1500;
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.quiesces == 3 && state.resumes == 5 &&
+        state.result == KORSAK_SANITIZE_FAILED);
+  state.sleep_in_quiesce_ms = 0;
+  memcpy(block, dirty, sizeof(dirty));
+  g_added_sleep_ms += 1500;
+  CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_UNKNOWN);
+  CHECK(memcmp(block, dirty, sizeof(dirty)) == 0);
+
+  struct notification stale = g_notification;
+  verify_shutdown_during_quiesce(&state);
+  CHECK(state.quiesces == 4 && state.resumes == 5);
+  send_event(stale, PBT_APMRESUMEAUTOMATIC);
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  send_event(stale, PBT_APMSUSPEND);
+  CHECK(state.quiesces == 4 && state.resumes == 5);
+  CHECK(korsak_shutdown() == KORSAK_OK);
+  verify_application_events();
+  verify_shared_holds();
+  verify_stale_user_resume();
+  puts("Windows power callback tests passed");
+  return EXIT_SUCCESS;
+}
