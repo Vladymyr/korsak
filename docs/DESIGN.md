@@ -37,6 +37,7 @@ For exposure through other mappings, dumps or physical access, see the
 | D15 | On Linux 4.14+, request `MADV_WIPEONFORK` so a fork child sees zero-filled pages when supported. This adds one syscall and avoids passing secrets to a child that cannot use Korsak. It is best effort and has no capability bit. |
 | D16 | Keep raw pointers and callbacks for v0.x. Borrowed handles would add an atomic operation per access and roughly triple the API. C callers could still keep a pointer beyond its borrow. Add explicit acquire and release operations only if integrations show a concrete gain in correctness, integration or usability. Do not offer both models without a clear reason. |
 | D17 | Track one application hold separately from the OS hold. A suspend request reuses a completed wipe while access is closed, or requests quiescence again if the OS attempt was refused. An application refusal adds no hold. This supports session locks and host power hooks while allowing the OS to rearm on wake. |
+| D18 | On Linux, retry a missing or lost system bus after 1 s, doubling to 60 s and resetting on reconnect. Report capability changes through the optional `on_caps_change` callback only when no hold is active. This restores monitoring without polling, bounds wakeups while the bus is down and skips the routine `KORSAK_CAP_SUSPEND_DELAY` drop during each sleep. |
 
 ## Event lifecycle
 
@@ -59,6 +60,10 @@ serializes PowrProf callbacks, and shutdown drops it before calling
 | Final resume | Release only the event source's hold. When the last hold ends, reset the baseline, reopen allocation and dispatch one resume callback. Backend loss ending the last hold or an unmatched OS wake with no hold reports `UNKNOWN`. An outstanding application hold preserves the result and keeps access closed. |
 | `STOPPING` | Close event admission and drain callbacks and waiting event callers. An admitted resume may finish allocating. Wipe allocations before any path releases the OS delay, including a prepare that arrives during the drain or a quiesce the app refused. Then discard holds, stop the backend, release allocations, clear capabilities and the result, and return to `OFF`. |
 
+`on_caps_change` reports a capability change once no hold remains: from the
+event thread after a bus loss, reconnect or event, or at the end of a final
+resume. A reconnect reports once with the final bits. Shutdown never delivers it.
+
 On free, unlink the block and wipe the full mapping under the registry lock,
 then release it outside the lock. A failed unmap returns `KORSAK_ERR_BACKEND`.
 Korsak retains ownership for another release attempt at shutdown.
@@ -75,7 +80,12 @@ after the wipe attempt, or immediately if an application hold already covers it.
 The event thread owns all sd-bus objects. It blocks in `ppoll` on the bus fd and
 a shutdown eventfd. When the login1 owner changes, it drops the old inhibitor
 and connects to the new owner if present. A bus disconnect clears both power
-capabilities. The thread then waits for shutdown without reconnecting.
+capabilities, and loss during a transition ends the OS hold with `UNKNOWN`.
+While the bus is missing, at init or after a disconnect, the thread reruns
+startup after 1 s, doubling to 60 s and resetting on success. Shutdown
+interrupts the wait. If logind is already preparing for sleep at reconnect, the
+new inhibitor cannot delay it: Korsak takes the OS hold and quiesces with a zero
+budget, and the matching wake resumes.
 
 Windows registers a PowrProf callback with `PowerRegisterSuspendResumeNotification`.
 It wipes inside `PBT_APMSUSPEND` with an estimated 2 s budget. It handles
@@ -87,7 +97,8 @@ user-presence event from an earlier wake therefore cannot end the next suspend
 unless the clocks show real sleep. Registration pins the containing module with
 `GetModuleHandleExA` (`GET_MODULE_HANDLE_EX_FLAG_PIN`) (D10). An aborted suspend
 with no wake notification could leave allocation closed. This path remains
-unverified.
+unverified. Windows capabilities do not change after init, so `on_caps_change`
+never fires there.
 
 PowrProf events carry no wake identifier, so the 50 ms clock test separates
 wakes only by sleep time. If the fallback ended a wake's hold
