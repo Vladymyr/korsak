@@ -15,7 +15,8 @@ Later fixes to the Windows resume path are not covered. In 1.0, a user-presence
 resume event reopens allocation only after a suspend Korsak saw and more than 50 ms
 of measured sleep, and the sleep clock is read with bounds that thread preemption
 cannot inflate. These fixes close races that need out-of-order event delivery,
-which none of these runs showed.
+which none of these runs showed. The MinGW build of 1.0 passes all four Windows
+tests under Wine, including the PowrProf wrapper tests for both fixes.
 
 ### Guest results
 
