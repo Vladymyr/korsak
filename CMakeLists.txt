@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(korsak VERSION 1.0.1 LANGUAGES C)
+project(korsak VERSION 1.0.2 LANGUAGES C)
 
 include(CheckSymbolExists)
 include(CMakePushCheckState)
