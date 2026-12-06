@@ -7,7 +7,9 @@
 > application quiesces (`on_quiesce` returns `true`), and
 > Korsak finishes its non-elidable wipe before suspension begins, then that allocation contains
 > only zeroes at the point of suspension. `on_resume` / `korsak_last_sanitize()` report
-> `KORSAK_SANITIZE_OK` only when Korsak has positive evidence of this (D7).
+> `KORSAK_SANITIZE_OK` only when the wipe finished and the clock check measured at most
+> 50 ms of sleep since init or the last resume (D7). A shorter sleep before the wipe
+> ends can go undetected.
 
 The application owns all accesses through a Korsak pointer. Worker synchronization
 and callback permissions are part of the [public API](../include/korsak.h).
@@ -19,7 +21,7 @@ For exposure through other mappings, dumps or physical access, see the
 | ID | Decision and reason |
 | --- | --- |
 | D1 | `on_quiesce(user, timeout_ms)` returns a synchronous yes or no. `on_resume(user, result)` reopens access. This avoids stale acknowledgement tokens. An event-loop application can dispatch work to its loop and wait on a condition variable within the budget. |
-| D2 | Once the application quiesces, wipe every registered allocation even if the wipe finishes late. The application can rely on zero contents. The result records whether the wipe preceded suspension. |
+| D2 | Once the application quiesces, wipe every registered allocation even if the wipe finishes late. The application can rely on zero contents. The result records whether the clock check found sleep before the wipe ended. |
 | D3 | Fail allocation during quiescence or a hold with `KORSAK_ERR_SUSPENDING`. Blocking could deadlock a worker the application is trying to drain. Keep free available so destructors can release secrets. |
 | D4 | Give each allocation its own page-rounded mapping. Apply the required protections before publishing its pointer. Separate mappings need no custom allocator. Guard pages and canaries address overflows outside the threat model. |
 | D5 | Store the base and mapping length in a heap-allocated linked list outside managed pages. This saves locked memory and separates registry metadata from secret buffers. Free looks up a pointer by equality without dereferencing it. |
