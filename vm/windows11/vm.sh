@@ -126,7 +126,7 @@ boot() {
     test -S "$state/swtpm.sock"
 
     if ! nice -n 10 qemu-system-x86_64 -name korsak-win11-test \
-        -machine q35,smm=on,accel=kvm \
+        -machine q35,smm=on,accel=kvm,hpet=off \
         -global driver=cfi.pflash01,property=secure,value=on \
         -overcommit mem-lock=off \
         -cpu "${KORSAK_WINDOWS_CPU:-host}" -smp 2 -m 3072 \
