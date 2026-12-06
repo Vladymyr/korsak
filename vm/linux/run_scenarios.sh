@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Automated QEMU/KVM suspend & hibernate test suite for Korsak (S1-S8).
+# Automated QEMU/KVM suspend & hibernate test suite for Korsak (S1-S9).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -636,6 +636,79 @@ run_s8() {
     fi
 }
 
+run_s9() {
+    echo "=== [S9] s2idle suspend ==="
+    enable_logind_debug
+    # Under s2idle QEMU stays "running" and system_wakeup does not apply.
+    # Detect entry on the serial console (console loglevel raised to 7) and
+    # wake with the ACPI power button: the SCI is a wakeup IRQ in s2idle and
+    # the button driver drops the key press while suspended. The RTC alarm
+    # cannot wake s2idle here: HPET legacy mode owns IRQ 8 and ICH9 raises no
+    # RTC SCI while running. Restore deep and the loglevel on exit.
+    local lvl
+    lvl=$(vm_ssh "cut -f1 /proc/sys/kernel/printk")
+    # shellcheck disable=SC2064  # expand $lvl now; it is local
+    trap "vm_ssh 'echo deep | sudo tee /sys/power/mem_sleep; sudo dmesg -n $lvl' >/dev/null 2>&1 || true" EXIT
+    vm_ssh "echo s2idle | sudo tee /sys/power/mem_sleep >/dev/null && sudo dmesg -n 7"
+
+    local unit="korsak-probe-s9"
+    start_probe "$unit"
+    fetch_probe_log "$unit" "$RUN_DIR/s9.init.log"
+    extract_sentinels "$RUN_DIR/s9.init.log"
+    local inhib_pre
+    inhib_pre=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+
+    local t0 con_off deadline
+    t0=$(guest_epoch)
+    con_off=$(( $(stat -c %s "$CONSOLE_LOG") + 1 ))
+    vm_ssh "sudo systemd-run --unit=korsak-trig-s9 --on-active=2 systemctl suspend" >/dev/null
+    deadline=$(( $(date +%s) + 45 ))
+    until tail -c +"$con_off" "$CONSOLE_LOG" | grep -a 'PM: suspend entry (s2idle)' >/dev/null; do
+        if (( $(date +%s) >= deadline )); then
+            echo "ERROR: no 'PM: suspend entry (s2idle)' on $CONSOLE_LOG" >&2
+            return 1
+        fi
+        sleep 0.5
+    done
+    sleep 2
+
+    local dump="$RUN_DIR/s9-mem.elf"
+    vm_qmp --timeout 120 dump-memory "$dump" > "$RUN_DIR/s9.dump.json"
+    local secret_cnt control_cnt
+    secret_cnt=$(scan_file_count "$dump" "$SECRET_SENTINEL")
+    control_cnt=$(scan_file_count "$dump" "$CONTROL_SENTINEL")
+
+    vm_qmp powerdown >/dev/null
+    wait_for_ssh 60
+    wait_probe_pattern "$unit" "EVENT=RESUME_REFILLED cycle=1" 25 || true
+    tail -c +"$con_off" "$CONSOLE_LOG" > "$RUN_DIR/s9.console.log"
+
+    fetch_probe_log "$unit" "$RUN_DIR/s9.probe.log"
+    fetch_logind_journal "$t0" "$RUN_DIR/s9.logind.json" "$RUN_DIR/s9.logind.txt"
+    local inhib_post wake_irq
+    inhib_post=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    wake_irq=$(vm_ssh "cat /sys/power/pm_wakeup_irq" || echo none)
+    wake_irq+=":$(vm_ssh "cat /proc/interrupts" | awk -v i="${wake_irq}:" '$1 == i { print $NF }')"
+    python3 "$SCRIPT_DIR/parse_timings.py" "$RUN_DIR/s9.probe.log" "$RUN_DIR/s9.logind.json" > "$RUN_DIR/s9.timings.json"
+    stop_probe "$unit"
+    vm_ssh "echo deep | sudo tee /sys/power/mem_sleep >/dev/null && sudo dmesg -n $lvl"
+    trap - EXIT
+
+    local res all_zero ctrl_ok s2idle_cnt pwrkey_cnt
+    res=$(extract_field "$RUN_DIR/s9.probe.log" "RESUME_ENTER" "result")
+    all_zero=$(extract_field "$RUN_DIR/s9.probe.log" "RESUME_ENTER" "all_zero")
+    ctrl_ok=$(extract_field "$RUN_DIR/s9.probe.log" "RESUME_ENTER" "control_intact")
+    s2idle_cnt=$(grep -ac 'PM: suspend entry (s2idle)' "$RUN_DIR/s9.console.log" || true)
+    pwrkey_cnt=$(grep -c 'Power key pressed' "$RUN_DIR/s9.logind.txt" || true)
+    local details="secret_hits=${secret_cnt} control_hits=${control_cnt} result=${res} all_zero=${all_zero} ctrl_ok=${ctrl_ok} inhib=${inhib_pre}->${inhib_post} s2idle_entries=${s2idle_cnt} wake_irq=${wake_irq} power_key_events=${pwrkey_cnt} dump=${dump} log=$RUN_DIR/s9.probe.log console=$RUN_DIR/s9.console.log"
+
+    if [[ "$secret_cnt" == "0" && "$control_cnt" -gt 0 && "$res" == "OK" && "$all_zero" == "1" && "$ctrl_ok" == "1" && "$inhib_pre" -ge 1 && "$inhib_post" -ge 1 && "$s2idle_cnt" -ge 1 && "$pwrkey_cnt" == "0" ]]; then
+        record_result "S9" "PASS" "$details"
+    else
+        record_result "S9" "FAIL" "$details"
+    fi
+}
+
 trap cleanup_guest_overrides ERR
 
 if ! vm_is_running; then
@@ -660,6 +733,7 @@ for sc in "${SCENARIOS[@]}"; do
             run_s6
             run_s7
             run_s8
+            run_s9
             ;;
         env|polkit) run_env_and_polkit ;;
         s1|S1) run_s1 ;;
@@ -670,8 +744,9 @@ for sc in "${SCENARIOS[@]}"; do
         s6|S6) run_s6 ;;
         s7|S7) run_s7 ;;
         s8|S8) run_s8 ;;
+        s9|S9) run_s9 ;;
         *)
-            echo "Unknown scenario: $sc (use: all, env, s1..s8)" >&2
+            echo "Unknown scenario: $sc (use: all, env, s1..s9)" >&2
             exit 2
             ;;
     esac
