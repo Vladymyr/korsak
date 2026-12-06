@@ -40,12 +40,10 @@ On Linux, logind waits up to `InhibitDelayMaxSec` (5 s by default, 30 s on the
 tested stock Ubuntu 24.04 guest). Windows documents about 2 s. If sleep
 interrupts quiescence or wiping, secrets may already be exposed. A detected
 overrun reports `KORSAK_SANITIZE_FAILED` even if the buffer is zero after wake.
-Both tested Windows guests waited for a 5 s callback before S3, and the tested
-Windows 10 desktop waited for a 5 s callback before both S3 and S4. Modern
-Standby has a shared Desktop Activity Moderator (DAM) budget and can later
-enter adaptive hibernation. DAM does not deliver Modern Standby notifications to
-Session 0 services. Services received S3 notifications in the guest test.
-Neither guest nor the desktop hardware exercised Modern Standby.
+The tested Windows 10 desktop waited for a 5 s callback before hibernating.
+Modern Standby has a shared Desktop Activity Moderator (DAM) budget and can
+later enter adaptive hibernation. DAM does not deliver Modern Standby
+notifications to Session 0 services. No Windows test exercised Modern Standby.
 
 ## Application and allocation limits
 
@@ -80,7 +78,7 @@ Neither guest nor the desktop hardware exercised Modern Standby.
 | Platform | Recorded tests | Gaps |
 | --- | --- | --- |
 | Linux | Ubuntu 24.04 guest, kernel 6.8 and systemd 255, using deep sleep. S3 RAM and uncompressed hibernation images were scanned. Tests covered suspend-then-hibernate, overrun, refusal, logind bypass and an application hold across S3. A physical laptop on kernel 7.0 reported `OK` and zero buffers after deep sleep. [Guest results](LINUX_TESTING.md#guest-results), [hardware results](LINUX_TESTING.md#hardware-results) | s2idle, other distributions, containers and elogind. The laptop's NVIDIA driver blocked direct suspend, so physical logind bypass remains untested. |
-| Windows | Server 2022 and Windows 11 Enterprise 24H2 guests completed S3, S4 and repeated cycles. Decompressed hibernation images contained zero secret markers after wiping and markers on all 258 managed pages after refusal. A Server probe withheld notifications. Windows 11 delivered S3 notifications to SYSTEM in Session 0 and a limited desktop process in Session 1. A physical Windows 10 22H2 desktop with VBS active completed S3, S4 via `shutdown /h`, refusal, 5 s callbacks before S3 and S4, and five consecutive S3 cycles. S3, refusal and S4 with a 5 s callback passed again on 1.0.1. MSVC x64 builds with no `/W4` warnings and passes its unit tests. [Windows results](WINDOWS_TESTING.md#guest-results), [hardware results](WINDOWS_TESTING.md#hardware-results) | Modern Standby and its DAM budget, hybrid sleep, lid and power-button paths, a hibernation image read before resume on physical hardware (Windows 10 zeroes page data on resume), ARM64 and application-supplied events. |
+| Windows | A physical Windows 10 22H2 desktop with VBS active completed S3, S3 with a refused quiesce, and S4 via `shutdown /h` with a 5 s callback. MinGW and MSVC x64 build with no warnings and pass their unit tests. [Hardware results](WINDOWS_TESTING.md#hardware-results) | Guest scenarios with RAM and hibernation image scans, S4 refusal, repeated cycles, withheld notifications, Session 0 delivery, Modern Standby and its DAM budget, hybrid sleep, lid and power-button paths, a hibernation image read before resume on physical hardware (Windows 10 zeroes page data on resume), ARM64 and application-supplied events. |
 | macOS | No backend. | Validation requires Apple hardware or a macOS CI runner. Apple's license restricts macOS virtualization to Apple hardware. |
 
 Linux assurance work includes unit and mock-logind integration tests,

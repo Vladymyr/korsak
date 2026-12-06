@@ -10,83 +10,11 @@ under QEMU. For Linux tests, see [Linux power tests](LINUX_TESTING.md).
 
 ## Results
 
-The guest results come from pre-1.0 development builds and have not been rerun.
-On hardware, S3, S3 refusal and S4 with a 5 s callback were rerun on 1.0.1 and
-passed. The other hardware rows come from a pre-1.0 build. In 1.0, a
-user-presence resume event reopens allocation only after a suspend Korsak saw and
-more than 50 ms of measured sleep, and the sleep clock is read with bounds that
-thread preemption cannot inflate. These fixes close races that need out-of-order
-event delivery, which none of these runs showed. In 1.0.1, shutdown wipes before
-it unregisters PowrProf. A sleep cannot be timed to land in that window on real
-hardware, so the PowrProf wrapper test covers it. The MinGW build of 1.0.1 passes
-all four Windows tests natively and under Wine.
-
-### Guest results
-
-| Server 2022 scenario | Evidence |
-| --- | --- |
-| W1, S3 | `SetSuspendState(FALSE, FALSE, FALSE)` entered standby. Suspended RAM contained 0 secret and 2,112 control markers. Probe resumed `OK` with zeroed buffers. |
-| W2, S4 | After `shutdown /h`, the host paused QEMU at `KORSAK-WIPED` on COM1. RAM before power-off had 0 secret and 2,099 control markers. Original process resumed `OK`. |
-| W3, repeated S3 | All five cycles resumed `OK`. The fifth included a RAM scan. |
-| W4, delayed quiesce | Despite a callback budget of up to 1,950 ms, Server waited for a 5 s callback before S3. Wipe finished before sleep and probe reported `OK`. |
-| W5, refusal | Both markers were present in suspended RAM. Probe reported `FAILED` with secret buffers intact. |
-| W6, withheld notifications | A test wrapper suppressed both notifications during real S3. Both markers survived. After wake, `korsak_last_sanitize()` reported `UNKNOWN`. |
-
-| Windows 11 scenario | Secret / control hits | Resume | Wipe / dispatch (us) |
-| --- | --- | --- | ---: |
-| C1, S3 RAM | 0 / 2,102 | `OK`, zero buffers, control intact | 62.0 / 160 |
-| C2, S4 decoded image | 0 / 2,100 | `OK`, zero buffers, control intact | 68.3 / 210 |
-| C3, S4 refusal, decoded image | 34,855 / 2,099 | `FAILED`, secret and control intact | no wipe / 87 |
-| C4, same S3 in Session 0 and Session 1 | SYSTEM 0 / 2,107, limited desktop user 0 / 2,099 | Both received `PBT_APMSUSPEND` (event 4) and resumed `OK` with zero buffers | SYSTEM 396.4 / 534, user 131.1 / 1,007 |
-| C5, 5 s callback before S3 | 0 / 2,099 | Windows waited, entering standby after 5.832 s. `OK`, zero buffers. | 66.8 / 5,003,751 |
-| C6, five S3 cycles | 0 / 2,099 in the fifth dump | All five `OK`, zero buffers, control intact | 60.0 to 64.5 / 153 to 367 |
-
-| Hibernation image | Raw file, secret / control | Decoded image, secret / control | Within pages, secret / control |
-| --- | ---: | ---: | ---: |
-| Server 2022, accepted | 0 / 0 | 0 / 2,106 | 0 / 2,099 |
-| Server 2022, refused | 3 / 0 | 34,967 / 2,099 | 34,852 / 2,099 |
-| Windows 11, accepted | 0 / 0 | 0 / 2,100 | 0 / 2,099 |
-| Windows 11, refused | 270 / 0 | 34,855 / 2,099 | 34,852 / 2,099 |
-
-Server 2022 Standard Evaluation (Desktop Experience), build `10.0.20348.587`,
-ran the trace probe linked against the stock static library. Wrappers
-timestamped PowrProf delivery and measured cumulative wipe time: notification
-to quiesce entry took 12 to 105 microseconds, and wiping took 69 to 117
-microseconds. Callbacks within a process ran on the same thread in these tests
-(the API permits different threads).
-
-Windows 11 Enterprise 24H2 Evaluation, build `10.0.26100.1742` (SKU 72), was
-tested with a pre-1.0 build from before `korsak_notify`. Secure Boot was active, TPM 2.0
-was ready, and all Windows unit test executables exited zero. The timing column
-gives cumulative wipe time and total notification dispatch time, in
-microseconds.
-
-Windows compresses saved pages with Xpress, so a raw file scan can miss even
-the control marker. [hiberfil_verify.py](../vm/windows/hiberfil_verify.py)
-extracts `C:\hiberfil.sys` read-only from the powered-off qcow2 disk before the
-next boot changes its signature from `HIBR` to `WAKE`. It decodes the restore
-sets, counts markers within each page, and scans the reconstructed physical
-image including markers spanning adjacent pages. Each guest resumes from its
-original disk so the probe checks the same allocations.
-
-Both refusal images contained markers on all 258 managed pages (64 B, 4 KiB and
-1 MiB allocations) and all 17 pages spanned by the 64 KiB control buffer. After
-an accepted wipe, zero pages contained the secret marker. On Server build
-`10.0.20348.587`, the full hiberfile was 3,214,667,776 bytes, and the boot
-restore set held 168,578 pages after wiping and 178,639 after refusal
-(`KernelPagesProcessed` was zero in both; plain LZ77 with 127 and 110
-uncompressed sets, respectively). Volatility 3
-(`windows.hibernation.Dump --version 0`, `feature/hibernation-layer`,
-`xpress-lz77` 1.0.1) and the independent `dissect.util` decoder agreed. The
-verifier detects the `PO_MEMORY_IMAGE` layout: Server 2022 stores
-`KernelPagesProcessed` at offset `0x230` (layout `23h2`), while Windows 11
-build `26100.1742` stores `NumPagesForLoader` at `0x230` and zero
-`KernelPagesProcessed` at `0x238` (layout `24h2-early`).
-
-A smaller Windows hibernation image can leave bytes from an earlier image in
-the unused file tail. Killing the probe after it refills secrets on resume
-(`taskkill /f` or `TerminateProcess`) skips shutdown; refilled pages survived
-into a later hibernation after forced process exit.
+Tested on 2026-12-06 with 1.0.1 following
+[Run the hardware tests](#run-the-hardware-tests). The guest scenarios have not
+been run on this release. Shutdown wipes before it unregisters PowrProf, but a
+sleep cannot be timed to land in that window, so the PowrProf wrapper test in
+the automated suite covers it.
 
 ### Hardware results
 
@@ -100,12 +28,9 @@ into a later hibernation after forced process exit.
 
 | Toolchain | Result |
 | --- | --- |
-| MSYS2 UCRT64, GCC 16.2.0, CMake 4.5.1, Ninja, Release and Debug | 1.0.1: no warnings. 4/4 tests passed: `test_unit_windows`, `test_unit_windows_shared`, `test_power_windows`, `example_session_lock`. The new `test_power_windows` check fails against the 1.0 `core.c`. |
-| MSVC 19.43.34809 (Visual Studio 2022 17.13.4), Windows SDK 10.0.22621, Visual Studio generator, `-A x64` | 1.0.1: no `/W4` warnings in Debug or Release. 3/3 tests passed in each (`test_power_windows` requires GNU ld `--wrap`). Pre-1.0 also passed in RelWithDebInfo. |
-| MSVC with Ninja, Debug | Pre-1.0: no warnings. 2/2 tests passed. |
+| MSYS2 UCRT64, GCC 16.2.0, CMake 4.5.1, Ninja, Release and Debug | No warnings. 4/4 tests passed: `test_unit_windows`, `test_unit_windows_shared`, `test_power_windows`, `example_session_lock`. The same build passes under Wine. |
+| MSVC 19.43.34809 (Visual Studio 2022 17.13.4), Windows SDK 10.0.22621, Visual Studio generator, `-A x64` | No `/W4` warnings in Debug or Release. 3/3 tests passed in each (`test_power_windows` requires GNU ld `--wrap`). |
 | MSVC ARM64 | Not built; the installed Visual Studio lacks the ARM64 tools. |
-
-1.0.1:
 
 | ID | Transition | Options | `timeout_ms` | `elapsed_awake_ms` | `sleep_bias` growth | Result |
 | --- | --- | --- | ---: | ---: | --- | --- |
@@ -113,63 +38,27 @@ into a later hibernation after forced process exit.
 | H4 | S3, timer wake | `--refuse` | 1,950 | 0 | 59,269 ms (63.3 s) | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
 | E5 | `shutdown /h`, timer wake, boot type `0x2` | `--slow-ms 5000` | 1,950 | 5,002 | 93,088 ms (102.2 s) | Same PID resumed. `OK`, `all_zero=1`, `control_intact=1`. Kernel-Power event 42 came 493 ms after `QUIESCE_RETURN`. |
 
-Pre-1.0:
-
-| ID | Transition | Options | `timeout_ms` | `elapsed_awake_ms` | `sleep_bias` growth | Result |
-| --- | --- | --- | ---: | ---: | --- | --- |
-| H1 | S3, timer wake | none | 1,950 | 0 | 59,774 ms (64.2 s) | `OK`, `all_zero=1`, `control_intact=1` |
-| H4 | S3, timer wake | `--refuse` | 1,950 | 0 | 59,633 ms (63.8 s) | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
-| H5 | S3, timer wake | `--slow-ms 5000` | 1,950 | 5,016 | 60,084 ms (68.8 s) | `OK`, `all_zero=1`, `control_intact=1`. Kernel-Power event 42 came 304 ms after `QUIESCE_RETURN`. |
-| E4 | Five S3 cycles | none | 1,950 | 0 | 59,986, 60,378, 56,368, 16,310 and 39,192 ms | All five `OK`, `all_zero=1`, `control_intact=1` |
-| H3 | `shutdown /h`, timer wake, boot type `0x2` | `--refuse` | 1,950 | 0 | 96,853 ms (101.0 s) | Same PID resumed. `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
-| E5 | `shutdown /h`, timer wake, boot type `0x2` | `--slow-ms 5000` | 1,950 | 5,002 | 92,467 ms (101.2 s) | Same PID resumed. `OK`, `all_zero=1`, `control_intact=1`. Kernel-Power event 42 came 415 ms after `QUIESCE_RETURN`. |
-
-Tested on 2026-12-06 following
-[Run the hardware tests](#run-the-hardware-tests). Raw probe logs and helper
-outputs remain on the test machine and are not committed to this repository.
-MSVC builds place `korsak_static` under `static/` (or `static/<config>/`) to
-avoid a `korsak.pdb` collision with `korsak_shared`; see the comment in
-[CMakeLists.txt](../CMakeLists.txt). Windows Defender real-time
-scanning caused intermittent C1090 and LNK1104 errors in parallel builds,
-including CMake's compiler check; every build passed with scanning off or with
-`/m:1`.
-
 [`sleepwake.c`](../vm/windows/sleepwake.c) armed a resume-capable waitable
 timer, entered sleep with `SetSuspendState(FALSE, FALSE, FALSE)` or hibernated
 with `shutdown /h`, and sent a zero mouse move 3 s after wake to mark the user
-present. Firmware woke on the timer from both S3 and S4, and every recorded
-Kernel-Power event 42 logged the sleep reason as `Application API`. No test
-used the Start menu. Each run used the MinGW probe with `--poll-ms 1000`,
-summarized by [`probe_summary.py`](../vm/windows/probe_summary.py);
-parenthesized durations are Power-Troubleshooter sleep-to-wake spans, which
-include callback and transition time.
+present. Firmware woke on the timer from both S3 and S4, and every Kernel-Power
+event 42 logged the sleep reason as `Application API`. Each run used the MinGW
+probe with `--poll-ms 1000`, summarized by
+[`probe_summary.py`](../vm/windows/probe_summary.py). Parenthesized durations
+are Power-Troubleshooter sleep-to-wake spans, which include callback and
+transition time. Raw probe logs stay on the test machine.
 
 Every sleep produced one `QUIESCE_ENTER` and one `RESUME_ENTER`, with no
-`EVENT=ERROR` or `last_sanitize=UNKNOWN`. Callbacks within each process ran on
-the same thread, and the post-wake user-presence event never triggered a second
-resume. Windows 10 waited for the 5 s callback before both S3 and S4 (the
-Server 2022 and Windows 11 guests tested this only before S3). H2 (lid or power
-button) did not apply because the desktop has no lid and its power button shuts
-down; H6 (Modern Standby) and H7 (hybrid sleep) did not apply, as `powercfg /a`
-shows.
+`EVENT=ERROR` or `last_sanitize=UNKNOWN`. Both callbacks ran on the same thread,
+the post-wake user-presence event never triggered a second resume, and each
+probe shut down with status 0. Windows waited for the 5 s callback before
+hibernating.
 
-On E4, Power-Troubleshooter recorded timer wakes for cycles 1 to 3; events for
-cycles 4 and 5 were lost when the machine reset without a bugcheck about 3 s
-after the fifth resume. The probe had logged `OK` until the reset, which cut
-off the helper's post-wake write and left the E4 log without a `SHUTDOWN` line.
-Windows started booting again 15 s later and logged Kernel-Power 41
-(`BugcheckCode=0`, `LongPowerButtonPressDetected=false`). The tester may have
-pressed the reset button at that time and could not confirm it, so this is not
-recorded as a stability finding. No later transition reset the machine.
-
-No live USB was available, so the pre-resume hibernation image check (H8) could
-not run. [`hiberfil_live_copy.py`](../vm/windows/hiberfil_live_copy.py) copied
-`hiberfil.sys` read-only through `\\.\C:` after the H3 refusal run resumed. The
-copy had the `WAKE` signature, and only its header page was nonzero. The
-decoder reported a zeroed boot restore set, and a raw scan found 0 secret and 0 control markers. Windows 10 build 19045 leaves no
-page data in `hiberfil.sys` after resume; because a post-resume copy cannot
-show the refusal control, H8 requires reading the file from another OS before
-resume.
+Not run: S4 refusal (H3), a 5 s callback before S3 (H5), repeated S3 cycles and
+the pre-resume hibernation image check (H8), which needs a live USB. H2 (lid or
+power button), H6 (Modern Standby) and H7 (hybrid sleep) do not apply: the
+desktop has no lid, its power button shuts down, and `powercfg /a` offers
+neither state.
 
 ## Run the guest tests
 
@@ -227,6 +116,15 @@ After headless boot, `powercfg /a` offered S3, hibernation, hybrid sleep and
 Fast Startup; QEMU firmware offered no S0 low-power idle (Modern Standby).
 
 ### Run the scenarios
+
+Windows compresses saved pages with Xpress, so a raw file scan can miss even
+the control marker. [hiberfil_verify.py](../vm/windows/hiberfil_verify.py)
+extracts `C:\hiberfil.sys` read-only from the powered-off qcow2 disk before the
+next boot changes its signature from `HIBR` to `WAKE`. It decodes the restore
+sets and counts markers within each page and across page boundaries. A smaller
+image can leave bytes from an earlier one in the unused file tail, so raw hits
+need not come from the current image. Each guest resumes from its original disk
+so the probe checks the same allocations.
 
 Install the hibernation decoder on the host for the Server disk-image checks or
 the Windows 11 suite:
@@ -364,7 +262,7 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Window
 
 This check verifies that the secret is absent from disk. Read `hiberfil.sys`
 before Windows resumes: a post-resume copy on Windows 10 build 19045 has zeroed
-page data (see [Hardware results](#hardware-results)). Skip the check when
+page data. Skip the check when
 `manage-bde -status C:` reports the volume as encrypted, unless you have the
 BitLocker recovery key and `dislocker` on the live system.
 
