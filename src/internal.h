@@ -26,6 +26,9 @@ bool korsak_power_resume(void);
 bool korsak_power_ready(void);
 bool korsak_power_stopping(void);
 void korsak_power_set_inhibitor(int fd);
+/* Defer reports until the backend finishes a multi-step capability update. */
+void korsak_power_set_updating(bool updating);
+void korsak_power_report(void);
 void korsak_power_inhibit_begin(void);
 void korsak_power_inhibit_end(void);
 void korsak_power_lost(void);

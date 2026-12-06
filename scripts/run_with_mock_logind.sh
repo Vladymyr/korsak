@@ -6,7 +6,8 @@
 #   DBUS_SYSTEM_BUS_ADDRESS  Address of the private D-Bus daemon
 #   KORSAK_TEST_MOCK_PID     PID of the initial dbusmock logind process
 #   KORSAK_TEST_DBUS_PID     PID of the private dbus-daemon process
-#   KORSAK_TEST_HARNESS_PID  Send SIGUSR1 after the mock exits to restart it
+#   KORSAK_TEST_HARNESS_PID  Send SIGUSR1 to restart an exited mock or
+#                           SIGUSR2 to restart an exited bus and the mock
 #
 set -euo pipefail
 
@@ -24,7 +25,7 @@ COMMAND_PID=""
 
 cleanup() {
     local rc=$? pid pending attempt
-    trap '' INT TERM HUP USR1
+    trap '' INT TERM HUP USR1 USR2
     local -a pids=("$COMMAND_PID" "$MOCK_PID" "$DBUS_PID")
     # Also collect any job launched just before a signal interrupted startup.
     while IFS= read -r pid; do
@@ -64,41 +65,36 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# Start a private session-policy dbus-daemon bound to a socket in our temp dir.
-# Session policy allows an unprivileged process to own org.freedesktop.login1
-# and emit signals without polkit/system-bus restrictions.
-dbus-daemon \
-    --session \
-    --address="unix:tmpdir=${TMPDIR_MOCK}" \
-    --print-address=3 \
-    --nofork \
-    --nopidfile \
-    --nosyslog \
-    3>"${TMPDIR_MOCK}/bus.addr" \
-    2>"${TMPDIR_MOCK}/dbus.err" &
-DBUS_PID=$!
+BUS_SOCKET="${TMPDIR_MOCK}/bus.sock"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=${BUS_SOCKET}"
 
-BUS_ADDR=""
-for ((attempt = 0; attempt < 100; attempt++)); do
-    if ! kill -0 "$DBUS_PID" 2>/dev/null; then
-        echo "run_with_mock_logind: dbus-daemon exited prematurely:" >&2
-        exit 1
-    fi
-    if [ -s "${TMPDIR_MOCK}/bus.addr" ]; then
-        IFS= read -r BUS_ADDR < "${TMPDIR_MOCK}/bus.addr" || true
-        if [ -n "$BUS_ADDR" ]; then
-            break
+start_bus() {
+    local attempt
+    # Session policy lets the unprivileged mock own org.freedesktop.login1.
+    rm -f -- "$BUS_SOCKET" "${TMPDIR_MOCK}/bus.addr"
+    dbus-daemon \
+        --session \
+        --address="$DBUS_SYSTEM_BUS_ADDRESS" \
+        --print-address=3 \
+        --nofork \
+        --nopidfile \
+        --nosyslog \
+        3>"${TMPDIR_MOCK}/bus.addr" \
+        2>>"${TMPDIR_MOCK}/dbus.err" &
+    DBUS_PID=$!
+
+    for ((attempt = 0; attempt < 100; attempt++)); do
+        if ! kill -0 "$DBUS_PID" 2>/dev/null; then
+            echo "run_with_mock_logind: dbus-daemon exited prematurely" >&2
+            exit 1
         fi
-    fi
-    sleep 0.05
-done
-
-if [ -z "$BUS_ADDR" ]; then
+        [ ! -s "${TMPDIR_MOCK}/bus.addr" ] || return 0
+        sleep 0.05
+    done
     echo "run_with_mock_logind: timed out waiting for dbus-daemon address" >&2
     exit 1
-fi
-
-export DBUS_SYSTEM_BUS_ADDRESS="$BUS_ADDR"
+}
+start_bus
 
 start_mock() {
     python3 -m dbusmock --system -t logind \
@@ -144,6 +140,15 @@ restart_mock() {
     start_mock
 }
 trap restart_mock USR1
+restart_bus() {
+    restart_requested=true
+    wait "$DBUS_PID" 2>/dev/null || true
+    kill -TERM "$MOCK_PID" 2>/dev/null || true
+    wait "$MOCK_PID" 2>/dev/null || true
+    start_bus
+    start_mock
+}
+trap restart_bus USR2
 
 if [ -n "${KORSAK_MOCK_COMMAND_TIMEOUT:-}" ]; then
     timeout --foreground --kill-after=1s "$KORSAK_MOCK_COMMAND_TIMEOUT" "$@" <&0 &

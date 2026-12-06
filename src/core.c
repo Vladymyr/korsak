@@ -12,7 +12,7 @@
    KORSAK_CAP_SUSPEND_DELAY)
 
 enum state { OFF, STARTING, ACTIVE, TRANSITION, STOPPING };
-enum callback { NO_CALLBACK, QUIESCE_CALLBACK, RESUME_CALLBACK };
+enum callback { NO_CALLBACK, QUIESCE_CALLBACK, ACTIVE_CALLBACK };
 enum holder { OS_HOLD = 1u, APP_HOLD = 2u };
 
 /* g_life serializes init/shutdown. g_mu guards state and the registry.
@@ -58,6 +58,8 @@ static _Atomic bool g_forked;
 static KORSAK_THREAD_LOCAL bool g_fork_holds_life;
 static int g_inhibitor_fd = -1;
 static bool g_thread_ready;
+static bool g_power_updating;
+static uint32_t g_reported_caps;
 
 static bool forked(void) {
   return atomic_load_explicit(&g_forked, memory_order_relaxed);
@@ -169,6 +171,12 @@ void korsak_power_set_inhibitor(int fd) {
   korsak_mutex_unlock(&g_mu);
 }
 
+void korsak_power_set_updating(bool updating) {
+  korsak_mutex_lock(&g_mu);
+  g_power_updating = updating;
+  korsak_mutex_unlock(&g_mu);
+}
+
 #endif
 
 void korsak_power_set_events(bool available) {
@@ -271,6 +279,39 @@ static void wait_for_event(void) {
   }
 }
 
+#ifndef _WIN32
+/* Caller holds g_mu and owns the event window or has waited for it. */
+static void report_caps(void) {
+  uint32_t caps = korsak_caps_load(&g_caps);
+  korsak_caps_fn callback = g_config.on_caps_change;
+  if (g_state != ACTIVE || g_power_updating || !callback ||
+      caps == g_reported_caps) {
+    return;
+  }
+  g_reported_caps = caps;
+  void* user = g_config.user;
+  bool event_busy = g_event_busy;
+  g_event_busy = true;
+  korsak_mutex_unlock(&g_mu);
+
+  g_callback = ACTIVE_CALLBACK;
+  callback(user, caps);
+  g_callback = NO_CALLBACK;
+  korsak_mutex_lock(&g_mu);
+  g_event_busy = event_busy;
+  if (!event_busy) {
+    korsak_cond_broadcast(&g_event_done);
+  }
+}
+
+void korsak_power_report(void) {
+  korsak_mutex_lock(&g_mu);
+  wait_for_event();
+  report_caps();
+  korsak_mutex_unlock(&g_mu);
+}
+#endif
+
 /* Caller holds g_mu. The event remains serialized while it is unlocked. */
 static bool quiesce(uint32_t budget) {
   g_event_busy = true;
@@ -339,10 +380,13 @@ static void resume(void) {
   korsak_config config = g_config;
   korsak_mutex_unlock(&g_mu);
 
-  g_callback = RESUME_CALLBACK;
+  g_callback = ACTIVE_CALLBACK;
   config.on_resume(config.user, result);
   g_callback = NO_CALLBACK;
   korsak_mutex_lock(&g_mu);
+#ifndef _WIN32
+  report_caps();
+#endif
   g_event_busy = false;
   korsak_cond_broadcast(&g_event_done);
 }
@@ -471,6 +515,9 @@ korsak_status korsak_init(const korsak_config* config) {
         g_last_result = KORSAK_SANITIZE_NONE;
       }
       publish_caps();
+#ifndef _WIN32
+      g_reported_caps = caps;
+#endif
       status = KORSAK_OK;
     } else {
       g_state = STOPPING;
@@ -500,9 +547,9 @@ static korsak_status alloc_admission(void) {
   if (g_state == TRANSITION || g_callback == QUIESCE_CALLBACK) {
     return KORSAK_ERR_SUSPENDING;
   }
-  /* Shutdown waits before tearing down the registry. A resume admitted
-   * before STOPPING retains its allocation access until it returns. */
-  return (g_state == ACTIVE || g_callback == RESUME_CALLBACK)
+  /* Shutdown waits before tearing down the registry. A callback admitted
+   * while active retains its allocation access until it returns. */
+  return (g_state == ACTIVE || g_callback == ACTIVE_CALLBACK)
              ? KORSAK_OK
              : KORSAK_ERR_STATE;
 }

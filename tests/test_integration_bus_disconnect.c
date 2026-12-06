@@ -1,8 +1,5 @@
 /*
- * test_integration_bus_disconnect.c — Verify D-Bus daemon disconnect mid-cycle
- * clears POWER_EVENTS and SUSPEND_DELAY, calls
- * on_resume(KORSAK_SANITIZE_UNKNOWN), and lets korsak_shutdown() terminate
- * cleanly without hanging.
+ * Verify capability reports and recovery after a mid-cycle bus disconnect.
  */
 #include "dbus_test_util.h"
 #include "korsak.h"
@@ -16,7 +13,9 @@ struct state {
   pthread_cond_t cv;
   int quiesce_calls;
   int resume_calls;
+  int caps_calls;
   korsak_sanitize_result last_res;
+  uint32_t last_caps;
 };
 
 static bool on_quiesce(void* user, uint32_t timeout_ms) {
@@ -38,6 +37,26 @@ static void on_resume(void* user, korsak_sanitize_result res) {
   pthread_mutex_unlock(&s->mu);
 }
 
+static void on_caps_change(void* user, uint32_t caps) {
+  struct state* s = (struct state*)user;
+  pthread_mutex_lock(&s->mu);
+  s->caps_calls++;
+  s->last_caps = caps;
+  pthread_cond_broadcast(&s->cv);
+  pthread_mutex_unlock(&s->mu);
+}
+
+static void wait_for_caps(struct state* s, int calls, uint32_t caps) {
+  pthread_mutex_lock(&s->mu);
+  struct timespec dl = test_deadline_monotonic(5000u);
+  while (s->caps_calls < calls) {
+    TEST_ASSERT(pthread_cond_timedwait(&s->cv, &s->mu, &dl) == 0);
+  }
+  TEST_ASSERT(s->caps_calls == calls);
+  TEST_ASSERT_EQ_U32(s->last_caps, caps);
+  pthread_mutex_unlock(&s->mu);
+}
+
 static void test_bus_disconnect_mid_cycle(void) {
   const char* dbus_pid_env = getenv("KORSAK_TEST_DBUS_PID");
   TEST_ASSERT_MSG(
@@ -45,6 +64,10 @@ static void test_bus_disconnect_mid_cycle(void) {
       "KORSAK_TEST_DBUS_PID not set; run via scripts/run_with_mock_logind.sh");
   pid_t dbus_pid = (pid_t)strtol(dbus_pid_env, NULL, 10);
   TEST_ASSERT(dbus_pid > 1);
+  const char* harness_pid_env = getenv("KORSAK_TEST_HARNESS_PID");
+  TEST_ASSERT(harness_pid_env != NULL);
+  pid_t harness_pid = (pid_t)strtol(harness_pid_env, NULL, 10);
+  TEST_ASSERT(harness_pid > 1);
 
   sd_bus* bus = dbus_test_open_system();
 
@@ -57,10 +80,12 @@ static void test_bus_disconnect_mid_cycle(void) {
   memset(&cfg, 0, sizeof(cfg));
   cfg.on_quiesce = on_quiesce;
   cfg.on_resume = on_resume;
+  cfg.on_caps_change = on_caps_change;
   cfg.user = &s;
   cfg.required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY;
 
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  uint32_t initial_caps = korsak_capabilities();
 
   void* buf = NULL;
   TEST_ASSERT_STATUS(korsak_alloc(4096u, &buf), KORSAK_OK);
@@ -97,8 +122,34 @@ static void test_bus_disconnect_mid_cycle(void) {
   TEST_ASSERT((caps & KORSAK_CAP_SUSPEND_DELAY) == 0u);
 
   TEST_ASSERT(test_is_all_zero(buf, 4096u));
+  wait_for_caps(&s, 1, initial_caps & ~cfg.required_caps);
+
+  sd_bus_unref(bus);
+  TEST_ASSERT(kill(harness_pid, SIGUSR2) == 0);
+  wait_for_caps(&s, 2, initial_caps);
+  TEST_ASSERT_EQ_U32(korsak_capabilities(), initial_caps);
+
+  bus = dbus_test_open_system();
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, true) == 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 5000u));
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) == 0);
+
+  pthread_mutex_lock(&s.mu);
+  dl = test_deadline_monotonic(5000u);
+  while (s.resume_calls < 2) {
+    TEST_ASSERT(pthread_cond_timedwait(&s.cv, &s.mu, &dl) == 0);
+  }
+  TEST_ASSERT(s.quiesce_calls == 2);
+  TEST_ASSERT(s.resume_calls == 2);
+  TEST_ASSERT_EQ_U32((uint32_t)s.last_res, (uint32_t)KORSAK_SANITIZE_OK);
+  pthread_mutex_unlock(&s.mu);
+  TEST_ASSERT_EQ_U32((uint32_t)korsak_last_sanitize(),
+                     (uint32_t)KORSAK_SANITIZE_OK);
+
   TEST_ASSERT_STATUS(korsak_free(buf), KORSAK_OK);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(s.caps_calls == 2);
 
   sd_bus_unref(bus);
   TEST_ASSERT(pthread_cond_destroy(&s.cv) == 0);

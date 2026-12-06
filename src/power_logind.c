@@ -113,9 +113,8 @@ static void connect_owner(struct logind* logind) {
     logind->delay_usec = delay;
   }
   acquire_inhibitor(logind);
-  if (sd_bus_is_open(logind->bus) > 0) {
-    korsak_power_set_events(true);
-  }
+  /* Also clears a stale bit if the bus closed during the calls above. */
+  korsak_power_set_events(sd_bus_is_open(logind->bus) > 0);
 }
 
 static bool preparing_for_sleep(struct logind* logind) {
@@ -145,24 +144,21 @@ static bool start_monitor(struct logind* logind) {
   }
   resolve_owner(logind);
 
-  /* A delay lock taken during an ongoing transition cannot delay it. Check
-   * before taking the inhibitor, and again afterwards to close the window
-   * in which a transition starts between the check and Inhibit. If a
-   * transition is (or became) under way, start in TRANSITION with an OS
-   * hold and result UNKNOWN, exactly like Windows: allocation stays closed
-   * and the matching PrepareForSleep(false) re-arms and resumes. */
+  /* Check before and after Inhibit. A new inhibitor cannot delay sleep
+   * already in progress. */
   bool preparing = preparing_for_sleep(logind);
   if (!preparing) {
     connect_owner(logind);
     preparing = preparing_for_sleep(logind);
-  } else {
-    logind->delay_usec = 0;
-    if (sd_bus_is_open(logind->bus) > 0) {
-      korsak_power_set_events(true);
-    }
+  }
+  if (sd_bus_is_open(logind->bus) <= 0) {
+    return false;
   }
   if (preparing) {
-    korsak_power_prepare(0, 0); /* STARTING: marks preparing-at-start */
+    /* Init takes an OS hold before opening allocation. During recovery,
+     * quiesce with zero budget. The matching wake re-arms and resumes. */
+    korsak_power_set_events(true);
+    korsak_power_prepare(0, 0);
     logind->inhibited = false;
   }
   return true;
@@ -170,10 +166,10 @@ static bool start_monitor(struct logind* logind) {
 
 static void stop_monitor(struct logind* logind) {
   korsak_power_set_events(false);
-  logind->inhibited = false;
-  logind->owner_slot = sd_bus_slot_unref(logind->owner_slot);
-  logind->sleep_slot = sd_bus_slot_unref(logind->sleep_slot);
-  logind->bus = sd_bus_close_unref(logind->bus);
+  sd_bus_slot_unref(logind->owner_slot);
+  sd_bus_slot_unref(logind->sleep_slot);
+  sd_bus_close_unref(logind->bus);
+  *logind = (struct logind){0};
 }
 
 static void dispatch_event(struct logind* logind) {
@@ -196,51 +192,62 @@ static void dispatch_event(struct logind* logind) {
     }
     case RESUME:
       if (!logind->inhibited) {
+        korsak_power_set_updating(true);
         connect_owner(logind); /* re-reads the delay and re-arms */
+        korsak_power_set_updating(false);
       }
       (void)korsak_power_resume();
       break;
     case OWNER_CHANGED:
+      korsak_power_set_updating(true);
       korsak_power_set_events(false);
       logind->inhibited = false;
       connect_owner(logind);
+      korsak_power_set_updating(false);
       korsak_power_lost();
       break;
   }
 }
 
-/* 1: the bus can make progress, 0: shutdown, negative: bus or wait failure. */
-static int wait_events(sd_bus* bus, int wakeup_fd) {
+/* 1: bus or retry ready, 0: shutdown, negative: bus or wait failure. */
+static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec) {
   struct pollfd fds[] = {{.fd = wakeup_fd, .events = POLLIN}, {.fd = -1}};
-  struct timespec timeout;
-  struct timespec* timeout_arg = NULL;
+  uint64_t deadline;
   if (bus) {
     int fd = sd_bus_get_fd(bus);
     int events = sd_bus_get_events(bus);
-    uint64_t deadline;
     if (fd < 0 || events < 0 || sd_bus_get_timeout(bus, &deadline) < 0) {
       return -EIO;
     }
     fds[1].fd = fd;
     fds[1].events = (short)events;
+  } else {
+    if (!korsak_clock_usec(false, &deadline)) {
+      return -errno;
+    }
+    deadline += (uint64_t)retry_sec * 1000000u;
+  }
+  for (;;) {
+    struct timespec timeout;
+    struct timespec* timeout_arg = NULL;
     if (deadline != UINT64_MAX) {
-      struct timespec now;
-      if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+      uint64_t now;
+      if (!korsak_clock_usec(false, &now)) {
         return -errno;
       }
-      uint64_t current =
-          (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-      uint64_t remaining = deadline > current ? deadline - current : 0;
+      uint64_t remaining = deadline > now ? deadline - now : 0;
       timeout.tv_sec = (time_t)(remaining / 1000000u);
       timeout.tv_nsec = (long)(remaining % 1000000u) * 1000L;
       timeout_arg = &timeout;
     }
+    int rc = ppoll(fds, sizeof(fds) / sizeof(*fds), timeout_arg, NULL);
+    if (rc >= 0) {
+      return fds[0].revents ? 0 : 1;
+    }
+    if (errno != EINTR) {
+      return -errno;
+    }
   }
-  int rc = ppoll(fds, sizeof(fds) / sizeof(*fds), timeout_arg, NULL);
-  if (rc < 0) {
-    return errno == EINTR ? 1 : -errno;
-  }
-  return fds[0].revents ? 0 : 1;
 }
 
 static void* power_main(void* arg) {
@@ -252,26 +259,43 @@ static void* power_main(void* arg) {
   }
 
   if (korsak_power_ready()) {
+    unsigned retry_sec = 1;
     while (!korsak_power_stopping()) {
-      if (logind.bus) {
-        int rc = sd_bus_process(logind.bus, NULL);
-        if (rc > 0) {
-          dispatch_event(&logind);
-          continue;
+      if (!logind.bus) {
+        if (wait_events(NULL, wakeup_fd, retry_sec) <= 0 ||
+            korsak_power_stopping()) {
+          break;
         }
-        if (rc < 0) {
+        korsak_power_set_updating(true);
+        if (start_monitor(&logind)) {
+          retry_sec = 1;
+        } else {
           stop_monitor(&logind);
-          korsak_power_lost();
-          continue;
+          retry_sec = retry_sec < 30 ? retry_sec * 2 : 60;
         }
+        korsak_power_set_updating(false);
+        korsak_power_report();
+        continue;
       }
-      int rc = wait_events(logind.bus, wakeup_fd);
-      if (rc == 0 || (rc < 0 && !logind.bus)) {
-        break;
+
+      int rc = sd_bus_process(logind.bus, NULL);
+      if (rc > 0) {
+        if (logind.pending != NO_EVENT) {
+          dispatch_event(&logind);
+          korsak_power_report();
+        }
+        continue;
+      }
+      if (rc == 0) {
+        rc = wait_events(logind.bus, wakeup_fd, 0);
+        if (rc == 0) {
+          break;
+        }
       }
       if (rc < 0) {
         stop_monitor(&logind);
         korsak_power_lost();
+        korsak_power_report();
       }
     }
   }

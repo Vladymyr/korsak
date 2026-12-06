@@ -74,19 +74,22 @@ typedef enum korsak_sanitize_result {
 /*
  * Callback contract
  *
- * Supply both callbacks. Korsak serializes them. OS events use the Linux
- * event thread or a Windows notification thread. korsak_notify calls them
- * synchronously on its caller's thread. A pair can run on different threads.
+ * Supply on_quiesce and on_resume. Korsak serializes all callbacks.
+ * OS events use the Linux event thread or a Windows notification thread.
+ * on_caps_change uses the Linux event thread, or the thread whose
+ * korsak_notify ends the last hold. korsak_notify calls callbacks
+ * synchronously on its caller's thread. on_quiesce and
+ * on_resume can run on different threads.
  * Use a gate flag and condition variable or a semaphore across the pair.
  * Never hold a thread-owned lock across callbacks (including pthread_mutex,
  * pthread_rwlock, SRWLOCK or std::mutex). Never wait for a thread entering
  * korsak_notify or korsak_shutdown. Return normally from each callback.
  * Exceptions, Rust panics and longjmp across a callback are unsupported.
  *
- * Either callback may call korsak_free, korsak_capabilities,
- * korsak_last_sanitize and korsak_strerror. Of the callbacks, only on_resume
- * may allocate. korsak_alloc in on_quiesce returns KORSAK_ERR_SUSPENDING.
- * korsak_init, korsak_notify and korsak_shutdown in either callback return
+ * Any callback may call korsak_free, korsak_capabilities,
+ * korsak_last_sanitize and korsak_strerror. on_resume and on_caps_change may
+ * allocate. korsak_alloc in on_quiesce returns KORSAK_ERR_SUSPENDING.
+ * korsak_init, korsak_notify and korsak_shutdown in any callback return
  * KORSAK_ERR_STATE.
  *
  * on_quiesce(user, timeout_ms) runs before a suspend, hibernation or
@@ -110,19 +113,27 @@ typedef enum korsak_sanitize_result {
  * may be accessed again at the same addresses. After an accepted quiesce,
  * reconstruct secrets in the zeroed buffers. For any result other than
  * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
+ *
+ * on_caps_change(user, caps) is optional. It reports changes from the
+ * capabilities at successful init or the last report. It runs only with
+ * no holds, after on_resume if a transition just ended. A temporary drop
+ * in SUSPEND_DELAY during a sleep cycle does not trigger a report. On Linux,
+ * a lost system bus clears the power bits and is retried with backoff.
+ * Windows capabilities do not change after init.
  */
 typedef bool (*korsak_quiesce_fn)(void* user, uint32_t timeout_ms);
 typedef void (*korsak_resume_fn)(void* user, korsak_sanitize_result result);
+typedef void (*korsak_caps_fn)(void* user, uint32_t caps);
 
 typedef struct korsak_config {
-  korsak_quiesce_fn on_quiesce; /* required */
-  korsak_resume_fn on_resume;   /* required */
-  void* user;             /* callback context, valid until shutdown returns */
-  uint32_t required_caps; /* missing required bits give KORSAK_ERR_UNSUPPORTED.
-                             Unknown bits give KORSAK_ERR_INVALID. Checked
-                             only at init: a lost backend later clears bits
-                             that korsak_capabilities() reports. */
-  uint32_t flags;         /* reserved, must be 0 */
+  korsak_quiesce_fn on_quiesce;  /* required */
+  korsak_resume_fn on_resume;    /* required */
+  korsak_caps_fn on_caps_change; /* optional, may be NULL */
+  void* user; /* callback context, valid until shutdown returns */
+  /* Checked only at init. Missing bits give KORSAK_ERR_UNSUPPORTED.
+   * Unknown bits give KORSAK_ERR_INVALID. Capabilities may change later. */
+  uint32_t required_caps;
+  uint32_t flags; /* reserved, must be 0 */
 } korsak_config;
 
 /* API */
@@ -168,7 +179,8 @@ KORSAK_API korsak_status korsak_free(void* ptr);
 KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
 
 /* Stop new events, discard outstanding holds and wait for callbacks already
- * admitted. An admitted on_resume may still allocate until it returns.
+ * admitted. An admitted on_resume or on_caps_change may still allocate until
+ * it returns.
  * Wipe remaining allocations before releasing the OS suspend delay, then
  * stop monitoring and release the allocations. The caller must ensure other
  * threads have stopped accessing managed memory. Concurrent lifecycle calls
