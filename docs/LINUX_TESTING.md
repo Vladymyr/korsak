@@ -8,11 +8,8 @@ the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 
 ## Results
 
-The guest results come from one run of all eight scenarios on the 1.0.1 code on
-2026-12-06. The hardware result comes from a pre-1.0 build. Version 1.0 also fixes
-two cases found in a later audit: starting Korsak while the system is already
-preparing to sleep, and `korsak_last_sanitize` returning the previous instance's
-result after shutdown.
+Tested on 2026-12-06 with 1.0.1: one run of all eight guest scenarios and the
+[hardware tests](#run-the-hardware-tests) on one physical machine.
 
 ### Guest results
 
@@ -52,14 +49,24 @@ Polkit granted `org.freedesktop.login1.inhibit-delay-sleep` to non-session user
 
 ### Hardware results
 
-| Test | Result |
+| Item | Value |
 | --- | --- |
-| `rtcwake -m no -s 25 && systemctl suspend` | A keypress woke the laptop at 12.2 s. With a 5 s logind delay limit, the callback received 4,950 ms. The probe reported `OK`, all managed buffers zero and the control intact. The probe reacquired the delay inhibitor. |
-| Direct `/sys/power/state` suspend | The proprietary NVIDIA driver aborted suspend with `nv_pmops_suspend returns -5` because this path skipped `nvidia-suspend.service`. The aborted attempt produced no false `UNKNOWN`. S5 recorded the completed logind bypass in the guest. |
+| Machine | x64 with the proprietary NVIDIA driver (`nvidia-suspend.service` and `nvidia-resume.service` enabled) |
+| OS | Ubuntu 24.04-based, kernel 7.0, systemd 255 |
+| Sleep states | `freeze mem disk`, `mem_sleep` `s2idle [deep]`. No resume device, so logind reports hibernation unavailable. |
+| Logind delay limit | 5 s |
 
-A laptop with an NVIDIA dGPU ran Ubuntu 24.04, kernel 7.0 and systemd 255 with
-`s2idle [deep]`. An unprivileged desktop user ran the probe
-from a pre-1.0 build and inspected memory inside the process after wake.
+| Transition | Options | Callback | Asleep | Result |
+| --- | --- | --- | ---: | --- |
+| `systemctl suspend`, two cycles | none | 4,950 ms budget, returned `true` in under 1 ms | 259 s, 35 s | `OK` both times, `all_zero=1`, `control_intact=1`. Inhibitor rearmed after each wake. |
+| `systemctl suspend` | `--refuse` | Returned `false` | 49 s | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
+| `systemctl suspend` | `--slow-ms 8000` | Logind logged the delay timeout at 5 s and suspended. The callback returned `true` after wake: 8,387 ms monotonic, 42,926 ms boottime. | 35 s | `FAILED`, `all_zero=1`, `control_intact=1` |
+
+An unprivileged desktop user ran the Release probe with `--require-all-caps`. It
+reported `caps=0xf` and held the `korsak` delay inhibitor. The managed mapping
+showed `Locked: 8 kB` and `VmFlags` with `lo` and `dd`. Asleep is the growth of
+`CLOCK_BOOTTIME - CLOCK_MONOTONIC`. The kernel entered deep S3 every time and a
+keypress woke it. Each probe shut down with status 0 and released its inhibitor.
 
 ## Run the guest tests
 
