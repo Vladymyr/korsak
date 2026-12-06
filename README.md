@@ -49,9 +49,13 @@ the library directory's `pkgconfig` subdirectory. On Windows the DLL goes to
 
 | Toolchain | Static library | Shared library | Import library |
 | --- | --- | --- | --- |
-| Linux | `libkorsak.a` | `libkorsak.so` | none |
+| Linux | `libkorsak.a` | `libkorsak.so.1` | none |
 | MinGW | `libkorsak.a` | `korsak.dll` | `libkorsak.dll.a` |
 | MSVC | `korsak.lib` | `korsak.dll` | `korsak_import.lib` |
+
+An ABI change bumps the major version, which is also the Linux soname
+(`libkorsak.so.1`). Windows DLLs carry no soname, so rebuild after a major
+upgrade.
 
 Define `KORSAK_SHARED` when compiling against the Windows DLL. The
 `korsak_shared` CMake target sets it for targets that link to it.
