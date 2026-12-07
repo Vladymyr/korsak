@@ -28,7 +28,7 @@ static struct subscription original;
 static HANDLE serial = INVALID_HANDLE_VALUE;
 static bool omit_power_delivery;
 static LARGE_INTEGER counter_frequency;
-static void (WINAPI* query_interrupt_time)(PULONGLONG);
+static void(WINAPI* query_interrupt_time)(PULONGLONG);
 static volatile LONG notification_seq;
 static KORSAK_THREAD_LOCAL struct wipe_trace* active_trace;
 
@@ -70,14 +70,15 @@ static void format_wake_times(char* fields, size_t size,
   char sleep[40], wake[40], unbiased[40] = "unbiased_status=unavailable";
   format_time(sleep, sizeof(sleep), "last_sleep", sample->sleep,
               sample->sleep_status);
-  format_time(wake, sizeof(wake), "last_wake", sample->wake, sample->wake_status);
+  format_time(wake, sizeof(wake), "last_wake", sample->wake,
+              sample->wake_status);
   if (sample->unbiased_valid) {
     snprintf(unbiased, sizeof(unbiased), "unbiased_100ns=%" PRIu64,
              (uint64_t)sample->unbiased);
   }
-  snprintf(fields, size, "%s %s interrupt_100ns=%" PRIu64
-                         " %s interrupt_source=%s",
-           sleep, wake, (uint64_t)sample->interrupt, unbiased,
+  snprintf(fields, size,
+           "%s %s interrupt_100ns=%" PRIu64 " %s interrupt_source=%s", sleep,
+           wake, (uint64_t)sample->interrupt, unbiased,
            query_interrupt_time ? "QueryInterruptTime" : "GetTickCount64");
 }
 
@@ -164,8 +165,8 @@ DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
     open_serial();
   }
   /* Some MinGW import libraries lack QueryInterruptTime. */
-  FARPROC proc = GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
-                                "QueryInterruptTime");
+  FARPROC proc =
+      GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "QueryInterruptTime");
   if (!proc) {
     HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
     if (kernelbase) {
