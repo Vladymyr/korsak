@@ -48,19 +48,15 @@ korsak_status korsak_mem_map(size_t size, struct korsak_block* block) {
   return KORSAK_OK;
 }
 
-uint32_t korsak_mem_probe(void) {
-  struct korsak_block block = {0};
+uint32_t korsak_mem_probe(struct korsak_block* block) {
   uint32_t caps = 0;
-  if (map_pages(1, &block) == KORSAK_OK) {
-    if (madvise(block.base, block.map_len, MADV_DONTDUMP) == 0) {
+  if (map_pages(1, block) == KORSAK_OK) {
+    if (madvise(block->base, block->map_len, MADV_DONTDUMP) == 0) {
       caps |= KORSAK_CAP_NODUMP;
     }
-    if (mlock(block.base, block.map_len) == 0) {
+    if (mlock(block->base, block->map_len) == 0) {
       caps |= KORSAK_CAP_LOCK;
     }
-  }
-  if (block.map_len != 0) {
-    (void)korsak_mem_unmap(&block);
   }
   return caps;
 }

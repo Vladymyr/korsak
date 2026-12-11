@@ -38,6 +38,8 @@ struct watch_entry {
 
 static pthread_mutex_t g_watch_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct watch_entry g_watch[MAX_WATCH];
+static bool fail_probe;
+static void* failed_mapping;
 
 static void watch_reset(void) {
   pthread_mutex_lock(&g_watch_mu);
@@ -86,6 +88,15 @@ static void watch_assert_zeroed(size_t idx) {
 
 __attribute__((used)) int __wrap_munmap(void* addr, size_t len) {
   pthread_mutex_lock(&g_watch_mu);
+  if (fail_probe) {
+    fail_probe = false;
+    failed_mapping = addr;
+    pthread_mutex_unlock(&g_watch_mu);
+    return -1;
+  }
+  if (addr == failed_mapping) {
+    failed_mapping = NULL;
+  }
   for (size_t i = 0; i < MAX_WATCH; i++) {
     if (g_watch[i].active && !g_watch[i].verified && g_watch[i].addr == addr) {
       TEST_ASSERT_EQ_SIZE(len, g_watch[i].map_len);
@@ -104,6 +115,9 @@ static void test_zeroize_on_free_and_shutdown(void) {
   cfg.on_quiesce = dummy_quiesce;
   cfg.on_resume = dummy_resume;
 
+  fail_probe = true;
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_BACKEND);
+  TEST_ASSERT(failed_mapping != NULL);
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
 
   watch_reset();
@@ -129,6 +143,7 @@ static void test_zeroize_on_free_and_shutdown(void) {
 
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 
+  TEST_ASSERT(failed_mapping == NULL);
   watch_assert_zeroed(s1);
   watch_assert_zeroed(s2);
 }
