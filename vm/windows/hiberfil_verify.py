@@ -128,7 +128,13 @@ def decode_hiberfil(
 
     started = time.monotonic()
     with hiberfil_path.open("rb") as fh:
-        page0 = fh.read(PAGE_SIZE)
+        def read_exact(size):
+            data = fh.read(size)
+            if len(data) != size:
+                raise IOError(f"Unexpected EOF at {hex(fh.tell())}: read {len(data)} of {size} bytes")
+            return data
+
+        page0 = read_exact(PAGE_SIZE)
         sig = page0[0:4]
         if sig != b"HIBR":
             raise ValueError(f"Expected HIBR signature, got {sig!r}")
@@ -144,7 +150,7 @@ def decode_hiberfil(
             if wanted_pages == 0:
                 fh.seek(start_off)
                 b = fh.read(4)
-                return len(b) < 4 or struct.unpack("<I", b)[0] == 0
+                return b == bytes(4)
             off = start_off
             pages = 0
             while pages < wanted_pages:
@@ -165,14 +171,13 @@ def decode_hiberfil(
                 off += 4 + ndesc * 8 + csize
             return pages == wanted_pages
 
-        layout_name = "23h2"
-        kpp = struct.unpack_from("<Q", page0, 0x230)[0]
-        csize_mask = 0x3FFFFF
         for cand_name, cand_off, cand_mask in KPP_CANDIDATES:
             cand_kpp = struct.unpack_from("<Q", page0, cand_off)[0]
             if _walk_matches(fkrp * PAGE_SIZE, cand_kpp, cand_mask):
                 layout_name, kpp, csize_mask = cand_name, cand_kpp, cand_mask
                 break
+        else:
+            raise ValueError("Unsupported hibernation layout or incomplete kernel section")
 
         sections = [("boot", fbrp * PAGE_SIZE, npfl)]
         if kpp > 0:
@@ -183,7 +188,6 @@ def decode_hiberfil(
             algos: dict[str, int] = {}
             sets = 0
             decoded_pages = 0
-            bad_size_sets = 0
             per_page_secret = 0
             per_page_control = 0
             secret_pages = 0
@@ -195,10 +199,7 @@ def decode_hiberfil(
                 section_pages = 0
                 while section_pages < wanted_pages:
                     fh.seek(off)
-                    hdr_bytes = fh.read(4)
-                    if len(hdr_bytes) < 4:
-                        raise IOError(f"Unexpected EOF in {section_name} section at {hex(off)}")
-                    hdr = struct.unpack("<I", hdr_bytes)[0]
+                    hdr = struct.unpack("<I", read_exact(4))[0]
                     ndesc = hdr & 0xFF
                     csize = (hdr >> 8) & csize_mask
                     algo = (hdr >> 30) & 0x3
@@ -206,11 +207,13 @@ def decode_hiberfil(
                         raise ValueError(
                             f"Invalid compression-set header {hex(hdr)} at {hex(off)}"
                         )
-                    descs = struct.unpack(f"<{ndesc}Q", fh.read(ndesc * 8))
+                    descs = struct.unpack(f"<{ndesc}Q", read_exact(ndesc * 8))
                     runs = [(d >> 4, 1 + (d & 0xF)) for d in descs]
                     set_pages = sum(count for _, count in runs)
+                    if section_pages + set_pages > wanted_pages:
+                        raise ValueError(f"{section_name} section exceeds {wanted_pages} pages")
                     expected_len = set_pages * PAGE_SIZE
-                    cdata = fh.read(csize)
+                    cdata = read_exact(csize)
                     if csize == expected_len:
                         raw = cdata
                         key = "raw"
@@ -219,7 +222,10 @@ def decode_hiberfil(
                         key = f"algo={algo}"
                     algos[key] = algos.get(key, 0) + 1
                     if len(raw) != expected_len:
-                        bad_size_sets += 1
+                        raise ValueError(
+                            f"{section_name} set at {hex(off)} decoded to {len(raw)} bytes, "
+                            f"expected {expected_len}"
+                        )
 
                     pos = 0
                     for pfn, count in runs:
@@ -264,7 +270,7 @@ def decode_hiberfil(
         "decoded_pages": decoded_pages,
         "decoded_mib": round(decoded_pages * PAGE_SIZE / (1024 * 1024), 2),
         "algorithms": algos,
-        "bad_size_sets": bad_size_sets,
+        "bad_size_sets": 0,
         "max_physical_bytes": max_pfn * PAGE_SIZE,
         "elapsed_s": round(time.monotonic() - started, 2),
     }
@@ -409,7 +415,13 @@ def main() -> int:
     failed = False
     try:
         for mode in args.modes:
-            res = run_mode(args.out_dir, mode, backend=args.backend, keep_raw=not args.no_keep_raw)
+            try:
+                res = run_mode(args.out_dir, mode, backend=args.backend, keep_raw=not args.no_keep_raw)
+            except (OSError, ValueError) as exc:
+                res = {"mode": mode, "result": "FAIL", "error": str(exc)}
+                (args.out_dir / f"{mode}.hiberfil.json").write_text(json.dumps(res, indent=2) + "\n")
+                print(f"{mode.upper()}: FAIL: {exc}", file=sys.stderr)
+                return 1
             print(f"{mode.upper()}: {res['result']}", flush=True)
             failed |= res["result"] != "PASS"
     finally:
