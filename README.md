@@ -54,9 +54,10 @@ in `Libs` for MSVC, where `-lkorsak` selects the static library.
 | MinGW | `libkorsak.a` | `korsak.dll` | `libkorsak.dll.a` |
 | MSVC | `korsak.lib` | `korsak.dll` | `korsak_import.lib` |
 
-An ABI change bumps the major version, which is also the Linux soname
-(`libkorsak.so.1`). Windows DLLs carry no soname, so rebuild after a major
-upgrade.
+Version 1.1.1 introduced the versioned Linux soname (`libkorsak.so.1`).
+From 1.1.1 onward, an ABI change bumps the major version and the Linux
+soname. Rebuild programs built against 1.0.x because `korsak_config` changed
+in 1.1. Windows DLLs carry no soname, so rebuild after a major upgrade.
 
 Define `KORSAK_SHARED` when compiling against the Windows DLL. The
 `korsak_shared` CMake target sets it for targets that link to it.
