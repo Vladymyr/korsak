@@ -7,6 +7,27 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+
+static atomic_bool fail_lookup;
+
+__attribute__((used)) int __wrap_sd_bus_call_method(
+    sd_bus* bus, const char* destination, const char* path,
+    const char* interface, const char* member, sd_bus_error* error,
+    sd_bus_message** reply, const char* types, ...) {
+  if (strcmp(member, "GetNameOwner") == 0 &&
+      atomic_exchange(&fail_lookup, false)) {
+    return sd_bus_error_set_const(error, SD_BUS_ERROR_TIMEOUT,
+                                  "Lookup timed out");
+  }
+  va_list args;
+  va_start(args, types);
+  int rc = sd_bus_call_methodv(bus, destination, path, interface, member, error,
+                               reply, types, args);
+  va_end(args);
+  return rc;
+}
 
 struct state {
   pthread_mutex_t mu;
@@ -125,8 +146,10 @@ static void test_bus_disconnect_mid_cycle(void) {
   wait_for_caps(&s, 1, initial_caps & ~cfg.required_caps);
 
   sd_bus_unref(bus);
+  atomic_store(&fail_lookup, true);
   TEST_ASSERT(kill(harness_pid, SIGUSR2) == 0);
   wait_for_caps(&s, 2, initial_caps);
+  TEST_ASSERT(!atomic_load(&fail_lookup));
   TEST_ASSERT_EQ_U32(korsak_capabilities(), initial_caps);
 
   bus = dbus_test_open_system();

@@ -39,15 +39,21 @@ static bool set_owner(struct logind* logind, const char* owner) {
   return true;
 }
 
-static void resolve_owner(struct logind* logind) {
+static bool resolve_owner(struct logind* logind) {
+  sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_message* reply = NULL;
   const char* owner;
   int rc = sd_bus_call_method(logind->bus, DBUS_NAME, DBUS_PATH, DBUS_NAME,
-                              "GetNameOwner", NULL, &reply, "s", LOGIN_NAME);
-  if (rc >= 0 && sd_bus_message_read(reply, "s", &owner) > 0) {
-    (void)set_owner(logind, owner);
-  }
+                              "GetNameOwner", &error, &reply, "s", LOGIN_NAME);
+  bool resolved =
+      rc < 0 ? sd_bus_error_has_name(&error, SD_BUS_ERROR_NAME_HAS_NO_OWNER) > 0
+             : sd_bus_message_has_signature(reply, "s") > 0 &&
+                   sd_bus_message_read(reply, "s", &owner) > 0 &&
+                   owner[0] == ':' && sd_bus_service_name_is_valid(owner) > 0 &&
+                   set_owner(logind, owner);
+  sd_bus_error_free(&error);
   sd_bus_message_unref(reply);
+  return resolved;
 }
 
 static int owner_changed(sd_bus_message* msg, void* userdata,
@@ -139,10 +145,10 @@ static bool start_monitor(struct logind* logind) {
                        "type='signal',sender='" LOGIN_NAME "',path='" LOGIN_PATH
                        "',"
                        "interface='" LOGIN_MANAGER "',member='PrepareForSleep'",
-                       prepare_for_sleep, logind) < 0) {
+                       prepare_for_sleep, logind) < 0 ||
+      !resolve_owner(logind)) {
     return false;
   }
-  resolve_owner(logind);
 
   /* Check before and after Inhibit. A new inhibitor cannot delay sleep
    * already in progress. */
