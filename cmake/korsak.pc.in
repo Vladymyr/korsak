@@ -6,6 +6,6 @@ Name: korsak
 Description: Power-state-aware secure memory management
 Version: @PROJECT_VERSION@
 Requires.private: @korsak_pc_requires_private@
-Libs: -L${libdir} -lkorsak
+Libs: -L${libdir} -lkorsak@korsak_pc_libs_extra@
 Libs.private: @korsak_pc_libs_private@
 Cflags: -I${includedir}

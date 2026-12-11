@@ -45,7 +45,8 @@ cmake --install build-msvc --config Release --prefix install
 
 The install contains `include/korsak.h`, these libraries, and `korsak.pc` in
 the library directory's `pkgconfig` subdirectory. On Windows the DLL goes to
-`bin/`, and `korsak.pc` lists `-lpowrprof` in `Libs.private`.
+`bin/`, and `korsak.pc` lists `-lpowrprof` in `Libs.private` for MinGW and
+in `Libs` for MSVC, where `-lkorsak` selects the static library.
 
 | Toolchain | Static library | Shared library | Import library |
 | --- | --- | --- | --- |
