@@ -140,7 +140,9 @@ typedef struct korsak_config {
 
 /* API */
 
-/* Start the single process instance and its power monitor. Thread-safe.
+/* Start the instance and its power monitor. Thread-safe.
+ * Each loaded copy of Korsak has one instance and its own application hold.
+ * Use the same copy for all related calls.
  * Concurrent or repeated init returns KORSAK_ERR_STATE. Reinitialize after
  * shutdown. Init can succeed without monitoring unless required_caps demands
  * it. On Windows, setting up monitoring pins the containing module until exit.

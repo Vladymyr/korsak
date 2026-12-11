@@ -68,7 +68,9 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
   before returning true from `on_quiesce`. Concurrent access during the wipe is
   a C11 data race with undefined behavior. Raw pointers have no enforcement
   mechanism. A handle API would still allow a caller to retain a pointer.
-- Each process has one library instance and one application hold. Forward
+- Each loaded copy of Korsak has one instance and its own application hold.
+  A static library and a DLL or .so in the same process have independent
+  instances. Use the same copy for all related calls. Forward
   application-owned events in process, supply their deadlines, and coordinate
   overlapping sources so only the first acquires and the last releases the hold.
 - Each allocation consumes at least one locked page. On a 4 KiB page system,
