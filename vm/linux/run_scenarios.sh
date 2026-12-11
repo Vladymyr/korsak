@@ -535,7 +535,8 @@ run_s7() {
     q_cnt=$(grep -c "EVENT=QUIESCE_ENTER" "$RUN_DIR/s7.probe.log" || true)
     r_cnt=$(grep -c "EVENT=RESUME_ENTER" "$RUN_DIR/s7.probe.log" || true)
 
-    if [[ "$s3_secret_cnt" == "0" && "$s3_control_cnt" -gt 0 && "$swap_secret_cnt" == "0" && "$swap_control_cnt" -gt 0 && "$boot_id_pre" == "$boot_id_post" && "$pid_pre" == "$pid_post" && "$res" == "OK" && "$all_zero" == "1" ]]; then
+    if [[ "$s3_secret_cnt" == "0" && "$s3_control_cnt" -gt 0 && "$swap_secret_cnt" == "0" && "$swap_control_cnt" -gt 0 && "$boot_id_pre" == "$boot_id_post" && "$pid_pre" == "$pid_post" && "$res" == "OK" && "$all_zero" == "1" &&
+          "$q_cnt" == "1" && "$r_cnt" == "1" ]]; then
         record_result "S7" "PASS" "s3_secret_hits=${s3_secret_cnt} s3_control_hits=${s3_control_cnt} swap_secret_hits=${swap_secret_cnt} swap_control_hits=${swap_control_cnt} pid=${pid_pre}==${pid_post} q_cnt=${q_cnt} r_cnt=${r_cnt} result=${res} all_zero=${all_zero} s3_dump=${s3_dump} swap=${SWAP_DISK} log=$RUN_DIR/s7.probe.log"
     else
         record_result "S7" "FAIL" "s3_secret_hits=${s3_secret_cnt} s3_control_hits=${s3_control_cnt} swap_secret_hits=${swap_secret_cnt} swap_control_hits=${swap_control_cnt} pid=${pid_pre}/${pid_post} boot_id=${boot_id_pre}/${boot_id_post} q_cnt=${q_cnt} r_cnt=${r_cnt} result=${res} all_zero=${all_zero} log=$RUN_DIR/s7.probe.log"
