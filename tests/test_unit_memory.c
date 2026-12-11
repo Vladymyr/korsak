@@ -392,6 +392,14 @@ static void test_fork_child_returns_err_state(void) {
   TEST_ASSERT(parent_buf != NULL);
   test_fill_pattern(parent_buf, 4096u, 0x77u);
 
+#ifdef MADV_WIPEONFORK
+  void* probe = mmap(NULL, 4096u, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  TEST_ASSERT(probe != MAP_FAILED);
+  bool wipe_on_fork = madvise(probe, 4096u, MADV_WIPEONFORK) == 0;
+  TEST_ASSERT(munmap(probe, 4096u) == 0);
+#endif
+
   pid_t pid = fork();
   TEST_ASSERT(pid >= 0);
   if (pid == 0) {
@@ -416,7 +424,7 @@ static void test_fork_child_returns_err_state(void) {
     }
 #ifdef MADV_WIPEONFORK
     /* MADV_WIPEONFORK: the child must see zeroes, not the secret. */
-    if (!test_is_all_zero(parent_buf, 4096u)) {
+    if (wipe_on_fork && !test_is_all_zero(parent_buf, 4096u)) {
       _exit(36);
     }
 #endif
