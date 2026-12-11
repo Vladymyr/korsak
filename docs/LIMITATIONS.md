@@ -101,8 +101,9 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
 | macOS | No backend. | Validation requires Apple hardware or a macOS CI runner. Apple's license restricts macOS virtualization to Apple hardware. |
 
 Linux assurance work includes unit and mock-logind integration tests,
-ASan/UBSan, TSan, Valgrind, cppcheck, LTO wipe verification and 13 mutation
-tests. Windows assurance work includes static and DLL unit tests (MinGW and
+ASan/UBSan, TSan, Valgrind, cppcheck and LTO wipe verification. A manual
+check covered 13 mutations.
+Windows assurance work includes static and DLL unit tests (MinGW and
 MSVC) and MinGW PowrProf wrapper tests. The wrapper tests simulate
 application-supplied events. Fuzzing, an external security audit and benchmarks
 across multiple machines remain open.
