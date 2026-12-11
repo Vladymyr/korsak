@@ -160,6 +160,8 @@ KORSAK_API korsak_status korsak_init(const korsak_config* config);
 KORSAK_API korsak_status korsak_alloc(size_t size, void** out);
 
 /* Wipe and release ptr. The caller must first stop other accesses to it.
+ * Korsak wipes the block under the registry lock and releases the block
+ * after it unlocks the registry.
  * NULL returns KORSAK_OK in every state. Other pointers return
  * KORSAK_ERR_STATE when Korsak is not initialized or in a fork child. An
  * unknown or already freed pointer returns KORSAK_ERR_INVALID and is not
@@ -187,8 +189,10 @@ KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
  * it returns.
  * Wipe remaining allocations before releasing the OS suspend delay, then
  * stop monitoring and release the allocations. The caller must ensure other
- * threads have stopped accessing managed memory. Concurrent lifecycle calls
- * return KORSAK_ERR_STATE. */
+ * threads have stopped accessing managed memory. Shutdown does not wait for
+ * korsak_free() calls on other threads to return. If release must complete
+ * before shutdown, wait for those calls to return before calling
+ * korsak_shutdown(). Concurrent lifecycle calls return KORSAK_ERR_STATE. */
 KORSAK_API korsak_status korsak_shutdown(void);
 
 /* Return the live KORSAK_CAP_* bitmask without locking. Returns 0 before
