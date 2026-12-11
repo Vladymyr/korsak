@@ -33,15 +33,6 @@ korsak_status korsak_mem_map(size_t size, struct korsak_block* block) {
   return VirtualLock(block->base, block->map_len) ? KORSAK_OK : KORSAK_ERR_LOCK;
 }
 
-uint32_t korsak_mem_probe(void) {
-  struct korsak_block block = {0};
-  korsak_status status = korsak_mem_map(1, &block);
-  if (block.base) {
-    (void)korsak_mem_unmap(&block);
-  }
-  return status == KORSAK_OK ? KORSAK_CAP_LOCK : 0;
-}
-
 void korsak_mem_zero(const struct korsak_block* block) {
   SecureZeroMemory(block->base, block->map_len);
 }

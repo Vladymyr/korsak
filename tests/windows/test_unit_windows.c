@@ -25,6 +25,7 @@ static bool all_zero(const void* memory, size_t size) {
 }
 
 #ifdef KORSAK_WRAP_VIRTUAL_FREE
+static bool g_fail_probe_release;
 static void* g_observed;
 static size_t g_observed_size;
 static unsigned g_release_count;
@@ -32,6 +33,12 @@ static unsigned g_release_count;
 extern BOOL(WINAPI* __real___imp_VirtualFree)(void*, SIZE_T, DWORD);
 
 static BOOL WINAPI observe_virtual_free(void* memory, SIZE_T size, DWORD type) {
+  if (g_fail_probe_release) {
+    g_fail_probe_release = false;
+    g_observed = memory;
+    g_observed_size = 1;
+    return FALSE;
+  }
   if (memory == g_observed) {
     CHECK(size == 0 && type == MEM_RELEASE);
     CHECK(all_zero(memory, g_observed_size));
@@ -151,11 +158,18 @@ int main(void) {
   CHECK(korsak_shutdown() == KORSAK_OK);
 #ifdef KORSAK_WRAP_VIRTUAL_FREE
   CHECK(g_release_count == 2);
+  g_fail_probe_release = true;
+  CHECK(korsak_init(&config) == KORSAK_ERR_BACKEND);
+  CHECK(g_observed != NULL && korsak_capabilities() == 0);
 #endif
   CHECK(korsak_capabilities() == 0);
   CHECK(korsak_init(&config) == KORSAK_OK);
   CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_NONE);
   CHECK(korsak_shutdown() == KORSAK_OK);
+
+#ifdef KORSAK_WRAP_VIRTUAL_FREE
+  CHECK(g_observed == NULL && g_release_count == 3);
+#endif
 
   const char* unknown_description = korsak_strerror((korsak_status)999);
   CHECK(unknown_description && *unknown_description);

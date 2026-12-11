@@ -10,7 +10,6 @@ struct korsak_block {
 };
 
 korsak_status korsak_mem_map(size_t size, struct korsak_block* block);
-uint32_t korsak_mem_probe(void);
 void korsak_mem_zero(const struct korsak_block* block);
 bool korsak_mem_unmap(const struct korsak_block* block);
 
@@ -23,6 +22,7 @@ void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono);
 bool korsak_power_resume(void);
 
 #ifndef _WIN32
+uint32_t korsak_mem_probe(void);
 bool korsak_power_ready(void);
 bool korsak_power_stopping(void);
 void korsak_power_set_inhibitor(int fd);

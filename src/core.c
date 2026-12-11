@@ -458,6 +458,19 @@ korsak_status korsak_notify(korsak_event event, uint32_t budget_ms) {
   return status;
 }
 
+#ifdef _WIN32
+static korsak_status release_block(struct korsak_block* block);
+
+static korsak_status probe_memory(uint32_t* caps) {
+  struct korsak_block* block = calloc(1, sizeof(*block));
+  if (!block) {
+    return KORSAK_ERR_NOMEM;
+  }
+  *caps = korsak_mem_map(1, block) == KORSAK_OK ? KORSAK_CAP_LOCK : 0;
+  return release_block(block);
+}
+#endif
+
 korsak_status korsak_init(const korsak_config* config) {
   if (forked() || g_callback != NO_CALLBACK) {
     return KORSAK_ERR_STATE;
@@ -493,9 +506,17 @@ korsak_status korsak_init(const korsak_config* config) {
 #endif
   korsak_mutex_unlock(&g_mu);
 
+#ifdef _WIN32
+  uint32_t memory_caps;
+  korsak_status status = probe_memory(&memory_caps);
+#else
   uint32_t memory_caps = korsak_mem_probe();
-  korsak_status status = KORSAK_ERR_BACKEND;
-  if (korsak_power_start()) {
+  korsak_status status = KORSAK_OK;
+#endif
+  if (status == KORSAK_OK && !korsak_power_start()) {
+    status = KORSAK_ERR_BACKEND;
+  }
+  if (status == KORSAK_OK) {
     korsak_mutex_lock(&g_mu);
 #ifndef _WIN32
     while (!g_thread_ready) {
