@@ -188,11 +188,25 @@ def metrics(contents):
     } for (os_tid, entry, returned, blocks, wipe), (sec, usec, app_tid) in zip(ingress, app)]
 
 
-def resume_lines(contents, cycle):
+def resume_lines(contents, cycle, *, refuse=False):
     number = str(cycle).encode()
     result = re.search(rb"EVENT=RESUME_ENTER cycle=" + number + rb" result=(\w+)", contents)
     verify = re.search(rb"EVENT=RESUME_VERIFY cycle=" + number + rb" ([^\r\n]+)", contents)
-    return (result[1].decode() if result else None, verify[1].decode() if verify else "")
+    fields = verify[1].split() if verify else []
+    decision = re.search(rb"EVENT=QUIESCE_RETURN cycle=" + number + rb" return=(\w+)", contents)
+    expected = (b"all_zero=0", b"secret_intact=1") if refuse else (b"all_zero=1", b"secret_intact=0")
+    valid = (b"EVENT=ERROR" not in contents and decision is not None and
+             decision[1] == (b"false" if refuse else b"true") and
+             b"control_intact=1" in fields and all(field in fields for field in expected))
+    return (result[1].decode() if result else None, verify[1].decode() if verify else "", valid)
+
+
+def slow_quiesce_passed(counts, result, valid):
+    # A late wipe can leave markers in the image, but must finish before resume.
+    wiped = counts["secret"] == 0
+    return valid and counts["control"] > 0 and (
+        (wiped and result == "OK") or (not wiped and result in ("FAILED", "UNKNOWN"))
+    )
 
 
 def s3(out, scenario):
@@ -240,20 +254,20 @@ def s3(out, scenario):
                 contents = probe.wait_for(b"EVENT=POLL_SANITIZE last_sanitize=UNKNOWN", timeout=30)
             else:
                 contents = probe.wait_for(f"EVENT=RESUME_RETURN cycle={cycle}".encode())
-            res, verified = resume_lines(contents, cycle)
+            res, verified, valid = resume_lines(contents, cycle, refuse=scenario == "w5")
             counts = scan_image(image, probe.log) if capture else None
             exists = not capture or counts["control"] > 0
             wiped = not capture or counts["secret"] == 0
             if scenario == "w4":
-                passed = exists and ((wiped and res == "OK" and "all_zero=1" in verified) or
-                                     (not wiped and res in ("FAILED", "UNKNOWN")))
+                passed = slow_quiesce_passed(counts, res, valid)
             elif scenario == "w5":
-                passed = exists and not wiped and res == "FAILED" and "secret_intact=1" in verified
+                passed = exists and not wiped and res == "FAILED" and valid
             elif scenario == "w6":
-                passed = (exists and not wiped and b"EVENT=QUIESCE_ENTER" not in contents and
+                passed = (exists and not wiped and b"EVENT=ERROR" not in contents and
+                          b"EVENT=QUIESCE_ENTER" not in contents and
                           b"EVENT=RESUME_ENTER" not in contents)
             else:
-                passed = exists and wiped and res == "OK" and "all_zero=1" in verified
+                passed = exists and wiped and res == "OK" and valid
             cycles.append({"cycle": cycle, "probe_pid": probe.pid, "pass": passed,
                            "counts": counts, "resume": res,
                            "observed_sanitize": "UNKNOWN" if scenario == "w6" else res,
@@ -360,10 +374,10 @@ def s4(out):
     subprocess.run(["bash", str(VM_SCRIPT), "boot"], check=True)
     retry(agent_ping, timeout=180, interval=3)
     contents = probe.wait_for(b"EVENT=RESUME_RETURN cycle=1")
-    res, verified = resume_lines(contents, 1)
+    res, verified, valid = resume_lines(contents, 1)
     result.update(resume=res, verification=verified, timings=metrics(contents))
     counts = result.get("counts", {})
-    confirmed = res == "OK" and "all_zero=1" in verified
+    confirmed = res == "OK" and valid
     if confirmed and not counts.get("secret") and counts.get("control", 0) > 0:
         result["result"] = "PASS"
     elif confirmed and not counts.get("secret"):

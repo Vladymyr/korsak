@@ -342,7 +342,7 @@ def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool 
     full = _read_guest_log(b"EVENT=RESUME_RETURN cycle=1")
     full_log = out_dir / f"{mode}.probe.log"
     full_log.write_bytes(full)
-    res, verified = resume_lines(full, 1)
+    res, verified, valid = resume_lines(full, 1, refuse=mode == "refusal")
 
     with Agent() as agent:
         agent.run(r"C:\Windows\System32\taskkill.exe", ["/pid", str(pid), "/f"])
@@ -361,14 +361,14 @@ def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool 
     if mode == "normal":
         passed = (
             res == "OK"
-            and "all_zero=1" in verified
+            and valid
             and counts["secret"] == 0
             and counts["control"] > 0
         )
     else:
         passed = (
             res == "FAILED"
-            and "secret_intact=1" in verified
+            and valid
             and counts["secret"] > 0
             and counts["control"] > 0
         )

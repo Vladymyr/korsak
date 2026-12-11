@@ -31,6 +31,7 @@ from scenarios import (
     retry,
     run_guest,
     save,
+    slow_quiesce_passed,
 )
 
 BUILD = STATE / "build"
@@ -333,9 +334,9 @@ def c1_s3(out):
     try:
         tr = do_s3_transition(out, "c1-1", dump_ram=True)
         contents = probe.wait_for(b"EVENT=RESUME_RETURN cycle=1")
-        res, verified = resume_lines(contents, 1)
+        res, verified, valid = resume_lines(contents, 1)
         counts = scan_image(tr["image"], probe.log)
-        passed = counts["secret"] == 0 and counts["control"] > 0 and res == "OK" and "all_zero=1" in verified
+        passed = counts["secret"] == 0 and counts["control"] > 0 and res == "OK" and valid
         return {
             "result": "PASS" if passed else "FAIL",
             "probe_pid": probe.pid,
@@ -382,26 +383,16 @@ def do_s4_hiberfil(out, name, *, options=(), refuse=False, keep_raw=True):
 
     boot_guest()
     contents = probe.wait_for(b"EVENT=RESUME_RETURN cycle=1", timeout=120)
-    res, verified = resume_lines(contents, 1)
+    res, verified, valid = resume_lines(contents, 1, refuse=refuse)
     probe.stop()
 
     counts = decoded.get("decompressed_physical_counts") or decoded["per_page_counts"]
-    if refuse:
-        passed = (
-            counts["secret"] > 0
-            and counts["control"] > 0
-            and res == "FAILED"
-            and "secret_intact=1" in verified
-            and "control_intact=1" in verified
-        )
+    if name == "c5":
+        passed = slow_quiesce_passed(counts, res, valid)
+    elif refuse:
+        passed = valid and counts["secret"] > 0 and counts["control"] > 0 and res == "FAILED"
     else:
-        passed = (
-            counts["secret"] == 0
-            and counts["control"] > 0
-            and res == "OK"
-            and "all_zero=1" in verified
-            and "control_intact=1" in verified
-        )
+        passed = valid and counts["secret"] == 0 and counts["control"] > 0 and res == "OK"
     return {
         "result": "PASS" if passed else "FAIL",
         "probe_pid": probe.pid,
@@ -499,8 +490,8 @@ def c4_sessions(out):
             evidence_image = raw_path.name
             transition = {"type": "S4", "hiberfil_raw": raw_path.name, "qmp_hibernate": qmp_ev}
 
-        s0_res, s0_ver = resume_lines(s0_log, 1)
-        s1_res, s1_ver = resume_lines(s1_log, 1)
+        s0_res, s0_ver, s0_valid = resume_lines(s0_log, 1)
+        s1_res, s1_ver, s1_valid = resume_lines(s1_log, 1)
         s0_events = parse_os_events(s0_log)
         s1_events = parse_os_events(s1_log)
         s0_got_suspend = any(e["event"] == 4 for e in s0_events)
@@ -512,7 +503,7 @@ def c4_sessions(out):
             and s0_counts["secret"] == 0
             and s0_counts["control"] > 0
             and s0_res == "OK"
-            and "all_zero=1" in s0_ver
+            and s0_valid
         )
         s1_ok = (
             s1_info.get("session_id") >= 1
@@ -520,7 +511,7 @@ def c4_sessions(out):
             and s1_counts["secret"] == 0
             and s1_counts["control"] > 0
             and s1_res == "OK"
-            and "all_zero=1" in s1_ver
+            and s1_valid
         )
         return {
             "result": "PASS" if (s0_ok and s1_ok) else "FAIL",
@@ -561,14 +552,10 @@ def c5_slow_quiesce(out):
         try:
             tr = do_s3_transition(out, "c5-1", dump_ram=True)
             contents = probe.wait_for(b"EVENT=RESUME_RETURN cycle=1", timeout=90)
-            res, verified = resume_lines(contents, 1)
+            res, verified, valid = resume_lines(contents, 1)
             counts = scan_image(tr["image"], probe.log)
             wiped = counts["secret"] == 0
-            exists = counts["control"] > 0
-            truthful = exists and (
-                (wiped and res == "OK" and "all_zero=1" in verified)
-                or (not wiped and res in ("FAILED", "UNKNOWN"))
-            )
+            truthful = slow_quiesce_passed(counts, res, valid)
             return {
                 "result": "PASS" if truthful else "FAIL",
                 "transition_type": "S3",
@@ -593,19 +580,7 @@ def c5_slow_quiesce(out):
             return res_data
         counts = res_data["decoded"].get("decompressed_physical_counts") or res_data["decoded"]["per_page_counts"]
         wiped = counts["secret"] == 0
-        exists = counts["control"] > 0
-        res = res_data["resume"]
-        verified = res_data["verification"]
-        truthful = exists and (
-            (wiped and res == "OK" and "all_zero=1" in verified)
-            or (not wiped and res in ("FAILED", "UNKNOWN"))
-        )
-        res_data.update(
-            result="PASS" if truthful else "FAIL",
-            transition_type="S4",
-            waited_for_callback=wiped,
-            truthful=truthful,
-        )
+        res_data.update(transition_type="S4", waited_for_callback=wiped, truthful=res_data["result"] == "PASS")
         return res_data
 
 
@@ -619,11 +594,11 @@ def c6_five_cycles(out):
                 capture = cycle == 5
                 tr = do_s3_transition(out, f"c6-{cycle}", dump_ram=capture)
                 contents = probe.wait_for(f"EVENT=RESUME_RETURN cycle={cycle}".encode(), timeout=90)
-                res, verified = resume_lines(contents, cycle)
+                res, verified, valid = resume_lines(contents, cycle)
                 counts = scan_image(tr["image"], probe.log) if capture else None
                 exists = not capture or counts["control"] > 0
                 wiped = not capture or counts["secret"] == 0
-                passed = exists and wiped and res == "OK" and "all_zero=1" in verified
+                passed = exists and wiped and res == "OK" and valid
                 cycles.append({
                     "cycle": cycle,
                     "probe_pid": probe.pid,
@@ -678,8 +653,8 @@ def c6_five_cycles(out):
                 counts = decoded.get("decompressed_physical_counts") or decoded["per_page_counts"]
             boot_guest()
             contents = probe.wait_for(f"EVENT=RESUME_RETURN cycle={cycle}".encode(), timeout=120)
-            res, verified = resume_lines(contents, cycle)
-            passed = res == "OK" and "all_zero=1" in verified and (
+            res, verified, valid = resume_lines(contents, cycle)
+            passed = res == "OK" and valid and (
                 counts is None or (counts["secret"] == 0 and counts["control"] > 0)
             )
             cycles.append({

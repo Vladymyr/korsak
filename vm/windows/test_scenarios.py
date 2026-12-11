@@ -1,0 +1,32 @@
+import unittest
+
+from scenarios import resume_lines, slow_quiesce_passed
+
+
+LOG = (b"EVENT=QUIESCE_RETURN cycle=1 return=true elapsed_awake_ms=5000\n"
+       b"EVENT=RESUME_ENTER cycle=1 result=FAILED\n"
+       b"EVENT=RESUME_VERIFY cycle=1 all_zero=1 secret_intact=0 control_intact=1\n")
+
+
+class ProbeTests(unittest.TestCase):
+    def test_late_wipe(self):
+        counts = {"secret": 10, "control": 1}
+        result, _, valid = resume_lines(LOG, 1)
+        self.assertTrue(slow_quiesce_passed(counts, result, valid))
+        for log in (LOG + b"EVENT=ERROR cycle=1\n", LOG.replace(b"all_zero=1", b"all_zero=0"),
+                    LOG.replace(b"control_intact=1", b"control_intact=0"),
+                    LOG.split(b"EVENT=RESUME_VERIFY")[0]):
+            with self.subTest(log=log):
+                result, _, valid = resume_lines(log, 1)
+                self.assertFalse(slow_quiesce_passed(counts, result, valid))
+
+    def test_refusal(self):
+        log = LOG.replace(b"true", b"false").replace(b"all_zero=1 secret_intact=0",
+                                                     b"all_zero=0 secret_intact=1")
+        self.assertTrue(resume_lines(log, 1, refuse=True)[2])
+        self.assertFalse(resume_lines(log, 1)[2])
+        self.assertFalse(resume_lines(log + b"EVENT=ERROR\n", 1, refuse=True)[2])
+
+
+if __name__ == "__main__":
+    unittest.main()
