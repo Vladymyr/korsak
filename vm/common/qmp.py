@@ -77,7 +77,10 @@ class QMPClient:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"Timed out waiting for QMP event {event_name}")
-            msg = self._read_msg(timeout=min(remaining, 1.0))
+            try:
+                msg = self._read_msg(timeout=min(remaining, 1.0))
+            except socket.timeout:
+                continue
             if msg.get("event") == event_name:
                 return msg
             if "event" in msg:
