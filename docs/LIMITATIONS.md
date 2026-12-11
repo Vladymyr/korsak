@@ -20,9 +20,11 @@ events. Flatpak, Snap, containers or local polkit rules can deny the bus or
 delay inhibitor. Windows requires Windows 10+ or Server 2016+ and PowrProf
 (`PowerRegisterSuspendResumeNotification`); it has no suspend-delay inhibitor
 and never sets `KORSAK_CAP_SUSPEND_DELAY`. Check the live
-`KORSAK_CAP_POWER_EVENTS` and `KORSAK_CAP_SUSPEND_DELAY` bits separately, or
-set `on_caps_change` to be told when they change. `required_caps` is checked
-only at init. If the system bus is missing at init or disconnects later, Linux
+`KORSAK_CAP_POWER_EVENTS` and `KORSAK_CAP_SUSPEND_DELAY` bits separately.
+Korsak defers `on_caps_change` until all holds end, so reports can arrive
+late or miss short-lived changes. Korsak checks `required_caps` only at init.
+
+If the system bus is missing at init or disconnects later, Linux
 clears both power bits and retries after 1 s, doubling to 60 s. Power events
 sent while disconnected are missed. A sleep already under way at reconnect
 cannot be delayed, so `on_quiesce` gets a zero budget. A logind restart on a
