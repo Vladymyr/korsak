@@ -47,7 +47,12 @@ guest, s2idle did not advance `CLOCK_BOOTTIME` over `CLOCK_MONOTONIC`, so the
 clock checks cannot detect s2idle sleep there; physical s2idle is untested.
 
 On Linux, logind waits up to `InhibitDelayMaxSec` (5 s by default, 30 s on the
-tested stock Ubuntu 24.04 guest). Windows documents about 2 s. If sleep
+tested stock Ubuntu 24.04 guest). Korsak estimates the quiesce budget by
+subtracting time since signal dispatch and a 50 ms wipe reserve from that
+limit. If the delay property read fails, Korsak assumes 5 s. Time spent
+waiting for dispatch can leave less time than estimated.
+
+Windows documents about 2 s. If sleep
 interrupts quiescence or wiping, secrets may already be exposed. A detected
 overrun reports `KORSAK_SANITIZE_FAILED` even if the buffer is zero after wake.
 The tested Windows 10 desktop waited for a 5 s callback before hibernating.

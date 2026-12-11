@@ -99,8 +99,10 @@ typedef enum korsak_sanitize_result {
  * untouched until on_resume or final shutdown. While quiescing or holding a
  * transition, korsak_alloc returns KORSAK_ERR_SUSPENDING. korsak_free works.
  *
- * timeout_ms is the remaining quiesce budget. Windows estimates two seconds
- * for the whole OS notification and reserves time to wipe before returning.
+ * timeout_ms is the quiesce budget. On Linux, Korsak estimates the remaining
+ * time from signal dispatch, using logind's delay limit or 5 s if the property
+ * read fails. It reserves 50 ms for wiping. Windows estimates two seconds for
+ * the whole OS notification and reserves time to wipe before returning.
  * A late return risks KORSAK_SANITIZE_FAILED. Return true to wipe every
  * managed allocation, even if suspension has already occurred. To refuse,
  * undo any partial pause before returning false. Korsak then leaves memory
