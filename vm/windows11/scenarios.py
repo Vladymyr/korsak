@@ -356,6 +356,8 @@ def c1_s3(out):
 def do_s4_hiberfil(out, name, *, options=(), refuse=False, keep_raw=True):
     if not available("Hibernate", out):
         return {"result": "N/A", "reason": "S4 Hibernate unavailable; see powercfg.txt"}
+    # C2 runs after a cold boot, before the guest agent may be up.
+    retry(agent_ping, timeout=180, interval=3)
     probe = Session0Probe(out, name, options=options)
     initial_log = out / f"{name}.probe.initial.log"
     initial_log.write_bytes(probe.log.read_bytes())
