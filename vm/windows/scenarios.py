@@ -334,6 +334,8 @@ def power_events(out):
 def s4(out):
     if not available("Hibernate", out):
         return {"result": "N/A", "reason": "S4 unavailable; see powercfg.txt"}
+    # W2 runs after a cold boot, before the guest agent may be up.
+    retry(agent_ping, timeout=180, interval=3)
     probe = Probe(out, "w2", serial=True)
     image = out / "w2-pre-poweroff.elf"
     result = {"probe_pid": probe.pid}
