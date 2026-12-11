@@ -132,24 +132,7 @@ static bool preparing_for_sleep(struct logind* logind) {
          preparing;
 }
 
-static bool start_monitor(struct logind* logind) {
-  if (sd_bus_open_system(&logind->bus) < 0 ||
-      sd_bus_set_method_call_timeout(logind->bus, 2000000) < 0 ||
-      sd_bus_add_match(logind->bus, &logind->owner_slot,
-                       "type='signal',sender='" DBUS_NAME "',path='" DBUS_PATH
-                       "',"
-                       "interface='" DBUS_NAME "',member='NameOwnerChanged',"
-                       "arg0='" LOGIN_NAME "'",
-                       owner_changed, logind) < 0 ||
-      sd_bus_add_match(logind->bus, &logind->sleep_slot,
-                       "type='signal',sender='" LOGIN_NAME "',path='" LOGIN_PATH
-                       "',"
-                       "interface='" LOGIN_MANAGER "',member='PrepareForSleep'",
-                       prepare_for_sleep, logind) < 0 ||
-      !resolve_owner(logind)) {
-    return false;
-  }
-
+static bool monitor_owner(struct logind* logind) {
   /* Check before and after Inhibit. A new inhibitor cannot delay sleep
    * already in progress. */
   bool preparing = preparing_for_sleep(logind);
@@ -168,6 +151,26 @@ static bool start_monitor(struct logind* logind) {
     logind->inhibited = false;
   }
   return true;
+}
+
+static bool start_monitor(struct logind* logind) {
+  if (sd_bus_open_system(&logind->bus) < 0 ||
+      sd_bus_set_method_call_timeout(logind->bus, 2000000) < 0 ||
+      sd_bus_add_match(logind->bus, &logind->owner_slot,
+                       "type='signal',sender='" DBUS_NAME "',path='" DBUS_PATH
+                       "',"
+                       "interface='" DBUS_NAME "',member='NameOwnerChanged',"
+                       "arg0='" LOGIN_NAME "'",
+                       owner_changed, logind) < 0 ||
+      sd_bus_add_match(logind->bus, &logind->sleep_slot,
+                       "type='signal',sender='" LOGIN_NAME "',path='" LOGIN_PATH
+                       "',"
+                       "interface='" LOGIN_MANAGER "',member='PrepareForSleep'",
+                       prepare_for_sleep, logind) < 0 ||
+      !resolve_owner(logind)) {
+    return false;
+  }
+  return monitor_owner(logind);
 }
 
 static void stop_monitor(struct logind* logind) {
@@ -208,9 +211,11 @@ static void dispatch_event(struct logind* logind) {
       korsak_power_set_updating(true);
       korsak_power_set_events(false);
       logind->inhibited = false;
-      connect_owner(logind);
-      korsak_power_set_updating(false);
       korsak_power_lost();
+      if (!monitor_owner(logind)) {
+        stop_monitor(logind);
+      }
+      korsak_power_set_updating(false);
       break;
   }
 }

@@ -6,7 +6,7 @@
 #   DBUS_SYSTEM_BUS_ADDRESS  Address of the private D-Bus daemon
 #   KORSAK_TEST_MOCK_PID     PID of the initial dbusmock logind process
 #   KORSAK_TEST_DBUS_PID     PID of the private dbus-daemon process
-#   KORSAK_TEST_HARNESS_PID  Send SIGUSR1 to restart an exited mock or
+#   KORSAK_TEST_HARNESS_PID  Send SIGUSR1 to restart an exited mock mid-sleep or
 #                           SIGUSR2 to restart an exited bus and the mock
 #
 set -euo pipefail
@@ -97,7 +97,7 @@ start_bus() {
 start_bus
 
 start_mock() {
-    python3 -m dbusmock --system -t logind \
+    python3 -m dbusmock --system -t logind "$@" \
         >>"${TMPDIR_MOCK}/mock.out" \
         2>>"${TMPDIR_MOCK}/mock.err" &
     MOCK_PID=$!
@@ -137,7 +137,7 @@ restart_mock() {
     # The test observed the name disappear. Reap the old mock and own the new
     # one directly so every failure path goes through the same cleanup.
     wait "$MOCK_PID" 2>/dev/null || true
-    start_mock
+    start_mock -p '{"PreparingForSleep":true}'
 }
 trap restart_mock USR1
 restart_bus() {

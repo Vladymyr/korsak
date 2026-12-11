@@ -15,15 +15,16 @@
 struct state {
   pthread_mutex_t mu;
   pthread_cond_t cv;
+  uint32_t budget;
   int quiesce_calls;
   int resume_calls;
   korsak_sanitize_result last_res;
 };
 
 static bool on_quiesce(void* user, uint32_t timeout_ms) {
-  (void)timeout_ms;
   struct state* s = (struct state*)user;
   pthread_mutex_lock(&s->mu);
+  s->budget = timeout_ms;
   s->quiesce_calls++;
   pthread_cond_broadcast(&s->cv);
   pthread_mutex_unlock(&s->mu);
@@ -105,8 +106,35 @@ static void test_owner_restart(void) {
       dbus_test_wait_name_owner(bus, "org.freedesktop.login1", true, 5000u),
       "new mock did not claim org.freedesktop.login1");
 
-  /* Wait until Korsak notices the new owner, re-acquires the inhibitor, and
-   * restores POWER_EVENTS | SUSPEND_DELAY. */
+  /* The replacement already has PreparingForSleep set. No prepare signal
+   * will arrive for this cycle. */
+  pthread_mutex_lock(&s.mu);
+  struct timespec dl = test_deadline_monotonic(5000u);
+  while (s.quiesce_calls < 1) {
+    TEST_ASSERT(pthread_cond_timedwait(&s.cv, &s.mu, &dl) == 0);
+  }
+  TEST_ASSERT_EQ_U32(s.budget, 0u);
+  TEST_ASSERT(s.resume_calls == 0);
+  pthread_mutex_unlock(&s.mu);
+  void* extra = NULL;
+  TEST_ASSERT_STATUS(korsak_alloc(64u, &extra), KORSAK_ERR_SUSPENDING);
+  TEST_ASSERT(sd_bus_call_method(
+                  bus, "org.freedesktop.login1", "/org/freedesktop/login1",
+                  "org.freedesktop.DBus.Mock", "UpdateProperties", NULL, NULL,
+                  "sa{sv}", "org.freedesktop.login1.Manager", 1,
+                  "PreparingForSleep", "b", 0) >= 0);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) == 0);
+  pthread_mutex_lock(&s.mu);
+  dl = test_deadline_monotonic(5000u);
+  while (s.resume_calls < 1) {
+    TEST_ASSERT(pthread_cond_timedwait(&s.cv, &s.mu, &dl) == 0);
+  }
+  TEST_ASSERT(s.quiesce_calls == 1 && s.resume_calls == 1);
+  TEST_ASSERT(s.last_res == KORSAK_SANITIZE_OK);
+  pthread_mutex_unlock(&s.mu);
+  TEST_ASSERT(test_is_all_zero(buf, 4096u));
+  test_fill_pattern(buf, 4096u, 0x44u);
+
   TEST_ASSERT_MSG(wait_caps(power_mask, power_mask, 5000u),
                   "owner restart did not restore caps (caps=0x%" PRIx32 ")",
                   korsak_capabilities());
@@ -116,8 +144,8 @@ static void test_owner_restart(void) {
    * its tracked unique sender name and accepts signals from the new owner. */
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, true) == 0);
   pthread_mutex_lock(&s.mu);
-  struct timespec dl = test_deadline_monotonic(5000u);
-  while (s.quiesce_calls < 1) {
+  dl = test_deadline_monotonic(5000u);
+  while (s.quiesce_calls < 2) {
     TEST_ASSERT_MSG(pthread_cond_timedwait(&s.cv, &s.mu, &dl) == 0,
                     "timed out waiting for on_quiesce from restarted owner");
   }
@@ -128,7 +156,7 @@ static void test_owner_restart(void) {
 
   pthread_mutex_lock(&s.mu);
   dl = test_deadline_monotonic(5000u);
-  while (s.resume_calls < 1) {
+  while (s.resume_calls < 2) {
     TEST_ASSERT_MSG(pthread_cond_timedwait(&s.cv, &s.mu, &dl) == 0,
                     "timed out waiting for on_resume from restarted owner");
   }
