@@ -76,13 +76,17 @@ int main(void) {
   unlock();
 
   if (status == KORSAK_OK) status = korsak_notify(KORSAK_EVENT_SUSPEND, 1000);
+  bool confirmed = false;
   if (status == KORSAK_OK) {
-    puts(korsak_last_sanitize() == KORSAK_SANITIZE_OK
-             ? "Session locked with wipe confirmed"
-             : "Key may have been exposed");
+    confirmed = korsak_last_sanitize() == KORSAK_SANITIZE_OK;
+    if (!confirmed) fprintf(stderr, "Key may have been exposed\n");
     status = korsak_notify(KORSAK_EVENT_RESUME, 0);
   }
   if (status != KORSAK_OK) fprintf(stderr, "%s\n", korsak_strerror(status));
   korsak_status shutdown_status = korsak_shutdown();
-  return status != KORSAK_OK || shutdown_status != KORSAK_OK;
+  if (!confirmed || status != KORSAK_OK || shutdown_status != KORSAK_OK) {
+    return 1;
+  }
+  puts("Session locked with wipe confirmed");
+  return 0;
 }

@@ -1,5 +1,5 @@
 # Examples link the static library like an application would. CTest runs each
-# one and checks its output, so the code shown to users keeps working.
+# one and checks its exit status, so the code shown to users keeps working.
 add_executable(korsak_example_session_lock session_lock.c)
 korsak_configure_c_target(korsak_example_session_lock)
 set_target_properties(korsak_example_session_lock PROPERTIES OUTPUT_NAME session_lock)
@@ -13,8 +13,7 @@ if(KORSAK_BUILD_TESTS)
     add_test(NAME example_session_lock COMMAND korsak_example_session_lock)
     set_tests_properties(example_session_lock PROPERTIES
         LABELS unit
-        TIMEOUT 30
-        PASS_REGULAR_EXPRESSION "Session locked with wipe confirmed")
+        TIMEOUT 30)
     if(NOT WIN32)
         # Like the unit tests, run without a system bus.
         set_tests_properties(example_session_lock PROPERTIES
