@@ -10,46 +10,45 @@ under QEMU. For Linux tests, see [Linux power tests](LINUX_TESTING.md).
 
 ## Results
 
-Tested on 2026-12-06 with 1.0.1 following [Run the guest tests](#run-the-guest-tests)
-and [Run the hardware tests](#run-the-hardware-tests). Shutdown wipes before it
-unregisters PowrProf, but a sleep cannot be timed to land in that window, so the
-PowrProf wrapper test in the automated suite covers it.
+The [guest tests](#run-the-guest-tests) ran on 2026-12-12 with 1.1.2.
+The [hardware tests](#run-the-hardware-tests) ran on 2026-12-06 with 1.0.1.
+
+Shutdown wipes before it unregisters PowrProf. The automated PowrProf wrapper
+test covers this interval because the guest cannot time sleep that precisely.
 
 ### Guest results
 
 | ID | Guest | Transition | Secret / control hits | Result |
 | --- | --- | --- | --- | --- |
-| W1 | Server 2022 | S3 | 0 / 2,111 in RAM | `OK`, buffers zero |
-| W2 | Server 2022 | S4 via `shutdown /h`, RAM dumped at `KORSAK-WIPED` before power-off | 0 / 2,099 in RAM | Same process resumed `OK`, buffers zero |
+| W1 | Server 2022 | S3 | 0 / 2,109 in RAM | `OK`, buffers zero |
+| W2 | Server 2022 | S4 via `shutdown /h`, RAM dumped at `KORSAK-WIPED` before power-off | 0 / 2,101 in RAM | Same process resumed `OK`, buffers zero |
 | W3 | Server 2022 | Five S3 cycles | 0 / 2,099 in the fifth dump | All five `OK` |
 | W4 | Server 2022 | S3 with a 5 s callback | 0 / 2,099 in RAM | Windows waited 5.0 s for the callback despite a 1,950 ms budget. `OK` |
-| W5 | Server 2022 | S3, refused quiesce | 34,968 / 2,100 in RAM | `FAILED`, secret intact |
-| W6 | Server 2022 | S3 with both notifications withheld by a test wrapper | 34,965 / 2,099 in RAM | `korsak_last_sanitize()` reported `UNKNOWN` after wake |
-| C1 | Windows 11 | S3 | 0 / 2,103 in RAM | `OK`, buffers zero |
-| C2 | Windows 11 | S4 | 0 / 2,103 in the decoded image | `OK`, buffers zero |
-| C3 | Windows 11 | S4, refused quiesce | 34,968 / 2,099 in the decoded image | `FAILED`, secret intact |
-| C4 | Windows 11 | One S3 with probes as SYSTEM in Session 0 and a limited desktop user in Session 1 | SYSTEM 0 / 2,100, user 0 / 2,111 in RAM | Both received `PBT_APMSUSPEND` and resumed `OK` |
-| C5 | Windows 11 | S3 with a 5 s callback | 0 / 2,100 in RAM | Windows waited 5.0 s for the callback. `OK` |
-| C6 | Windows 11 | Five S3 cycles | 0 / 2,099 in the fifth dump | All five `OK` |
+| W5 | Server 2022 | S3, refused quiesce | 34,952 / 2,099 in RAM | `FAILED`, secret intact |
+| W6 | Server 2022 | S3 with both notifications withheld by a test wrapper | 34,966 / 2,099 in RAM | `korsak_last_sanitize()` reported `UNKNOWN` after wake |
+| C1 | Windows 11 | S3 | 0 / 2,101 in RAM | `OK`, buffers zero |
+| C2 | Windows 11 | S4 | 0 / 2,107 in the decoded image | `OK`, buffers zero |
+| C3 | Windows 11 | S4, refused quiesce | 34,987 / 2,109 in the decoded image | `FAILED`, secret intact |
+| C4 | Windows 11 | One S3 with probes as SYSTEM in Session 0 and a limited desktop user in Session 1 | SYSTEM 0 / 2,100, user 0 / 2,107 in RAM | Both received `PBT_APMSUSPEND` and resumed `OK` |
+| C5 | Windows 11 | S3 with a 5 s callback | 0 / 2,111 in RAM | Windows waited 5.0 s for the callback. `OK` |
+| C6 | Windows 11 | Five S3 cycles | 0 / 2,110 in the fifth dump | All five `OK` |
 
 | Hibernation image | Raw file, secret / control | Decoded image, secret / control | Within pages, secret / control |
 | --- | ---: | ---: | ---: |
-| Server 2022, accepted | 0 / 0 | 0 / 2,110 | 0 / 2,099 |
-| Server 2022, refused | 4 / 0 | 34,965 / 2,099 | 34,852 / 2,099 |
-| Windows 11, accepted | 0 / 0 | 0 / 2,103 | 0 / 2,099 |
-| Windows 11, refused | 0 / 1 | 34,968 / 2,099 | 34,852 / 2,099 |
+| Server 2022, accepted | 0 / 0 | 0 / 2,112 | 0 / 2,099 |
+| Server 2022, refused | 5 / 0 | 34,870 / 2,099 | 34,852 / 2,099 |
+| Windows 11, accepted | 0 / 1 | 0 / 2,107 | 0 / 2,099 |
+| Windows 11, refused | 2 / 0 | 34,987 / 2,109 | 34,852 / 2,099 |
 
 The guests ran Server 2022 Standard Evaluation (Desktop Experience), build
 `10.0.20348.587`, and Windows 11 Enterprise 24H2 Evaluation, build
 `10.0.26100.1742`, with Secure Boot and TPM 2.0 ready. Each ran the trace probe
 linked against the static library, and every Windows unit test executable exited
-zero. Notification to quiesce entry took 12 to 26 microseconds and the wipe took
-55 to 103 microseconds. Each process received its callbacks on one thread.
+zero. Notification to quiesce entry took 40 to 74 microseconds and the wipe took
+47.4 to 374.9 microseconds. Each process received its callbacks on one thread.
 
-Twice, W2 bugchecked Server 2022 with `0xD1` during hibernation when it ran in the
-same boot as `setup`. After a cold boot, W2, both verifier hibernations and
-repeated hibernations with the plain and trace probes resumed cleanly, so the
-procedure cold-boots before the S4 scenarios.
+QEMU exited after the first C6 cycle (`QMP socket closed`), and all five
+cycles passed on the next run.
 
 ### Hardware results
 
