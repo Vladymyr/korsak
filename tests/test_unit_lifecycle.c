@@ -326,8 +326,29 @@ static void test_application_notify(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+#ifdef KORSAK_WRAP_WAIT
+static _Thread_local bool forwarding;
+static atomic_bool waiting;
+int __real_pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);
+__attribute__((used)) int __wrap_pthread_cond_wait(pthread_cond_t* cond,
+                                                   pthread_mutex_t* mu) {
+  if (forwarding) atomic_store(&waiting, true);
+  return __real_pthread_cond_wait(cond, mu);
+}
+static void await_queued(void) {
+  uint64_t deadline = test_now_ns() + 2000000000ULL;
+  while (!atomic_exchange(&waiting, false)) {
+    TEST_ASSERT(test_now_ns() < deadline);
+    test_sleep_ms(1);
+  }
+}
+#endif
+
 static void* notify_suspend_worker(void* arg) {
   korsak_status* status = arg;
+#ifdef KORSAK_WRAP_WAIT
+  forwarding = true;
+#endif
   *status = korsak_notify(KORSAK_EVENT_SUSPEND, 25);
   return NULL;
 }
@@ -354,6 +375,9 @@ static void test_application_notify_concurrent(void) {
   pthread_barrier_wait(&entered);
   TEST_ASSERT(pthread_create(&second, NULL, notify_suspend_worker,
                              &second_status) == 0);
+#ifdef KORSAK_WRAP_WAIT
+  await_queued();
+#endif
   pthread_barrier_wait(&release);
   TEST_ASSERT(pthread_join(first, NULL) == 0 &&
               pthread_join(second, NULL) == 0);
@@ -370,6 +394,9 @@ static void test_application_notify_concurrent(void) {
   pthread_barrier_wait(&entered);
   TEST_ASSERT(pthread_create(&queued, NULL, notify_suspend_worker,
                              &queued_status) == 0);
+#ifdef KORSAK_WRAP_WAIT
+  await_queued();
+#endif
   TEST_ASSERT(
       pthread_create(&second, NULL, notify_shutdown_worker, &finished) == 0);
   uint64_t deadline = test_now_ns() + 2000000000ULL;
