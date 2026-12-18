@@ -59,7 +59,8 @@ korsak_add_integration_test(test_integration_mock_killed    test_integration_moc
 korsak_add_integration_test(test_integration_bus_disconnect test_integration_bus_disconnect.c)
 target_link_options(test_integration_bus_disconnect PRIVATE LINKER:--wrap=sd_bus_call_method)
 korsak_add_integration_test(test_integration_clock          test_integration_clock.c)
-target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime)
+target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime
+    LINKER:--wrap=sd_bus_get_property_trivial)
 korsak_add_integration_test(test_integration_notify         test_integration_notify.c)
 target_link_options(test_integration_notify PRIVATE LINKER:--wrap=clock_gettime
     LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)

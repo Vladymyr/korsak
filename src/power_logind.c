@@ -123,25 +123,27 @@ static void connect_owner(struct logind* logind) {
   korsak_power_set_events(sd_bus_is_open(logind->bus) > 0);
 }
 
-static bool preparing_for_sleep(struct logind* logind) {
-  int preparing = 0;
-  return logind->owner[0] != '\0' &&
-         sd_bus_get_property_trivial(logind->bus, logind->owner, LOGIN_PATH,
+static bool read_sleep_state(struct logind* logind, int* preparing) {
+  return sd_bus_get_property_trivial(logind->bus, logind->owner, LOGIN_PATH,
                                      LOGIN_MANAGER, "PreparingForSleep", NULL,
-                                     'b', &preparing) >= 0 &&
-         preparing;
+                                     'b', preparing) >= 0;
 }
 
 static bool monitor_owner(struct logind* logind) {
+  if (!logind->owner[0]) {
+    return true; /* Keep watching for NameOwnerChanged. */
+  }
   /* Check before and after Inhibit. A new inhibitor cannot delay sleep
    * already in progress. */
-  bool preparing = preparing_for_sleep(logind);
+  int preparing;
+  if (!read_sleep_state(logind, &preparing)) {
+    return false;
+  }
   if (!preparing) {
     connect_owner(logind);
-    preparing = preparing_for_sleep(logind);
-  }
-  if (sd_bus_is_open(logind->bus) <= 0) {
-    return false;
+    if (!read_sleep_state(logind, &preparing)) {
+      return false;
+    }
   }
   if (preparing) {
     /* Init takes an OS hold before opening allocation. During recovery,

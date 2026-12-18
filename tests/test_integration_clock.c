@@ -141,6 +141,34 @@ static int set_preparing_for_sleep(sd_bus* bus, bool value) {
   return r;
 }
 
+static atomic_bool fail_state;
+
+int __real_sd_bus_get_property_trivial(sd_bus*, const char*, const char*,
+                                       const char*, const char*, sd_bus_error*,
+                                       char, void*);
+__attribute__((used)) int __wrap_sd_bus_get_property_trivial(
+    sd_bus* bus, const char* destination, const char* path,
+    const char* interface, const char* member, sd_bus_error* error, char type,
+    void* value) {
+  if (strcmp(member, "PreparingForSleep") == 0 && atomic_load(&fail_state)) {
+    return -ETIMEDOUT;
+  }
+  return __real_sd_bus_get_property_trivial(bus, destination, path, interface,
+                                            member, error, type, value);
+}
+
+static void test_unknown_sleep_state(void) {
+  sd_bus* bus = dbus_test_open_system();
+  TEST_ASSERT(set_preparing_for_sleep(bus, true) >= 0);
+  korsak_config cfg = config();
+  cfg.required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY;
+  atomic_store(&fail_state, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
+  atomic_store(&fail_state, false);
+  TEST_ASSERT(set_preparing_for_sleep(bus, false) >= 0);
+  sd_bus_unref(bus);
+}
+
 static void test_suspend_while_prepare_queued(void) {
   sd_bus* bus = dbus_test_open_system();
   cb_reset();
@@ -295,6 +323,7 @@ static void test_denied_inhibitor_zero_budget(void) {
 int main(void) {
   TEST_ASSERT(pthread_mutex_init(&g_cb.mu, NULL) == 0);
   test_cond_init_monotonic(&g_cb.cv);
+  test_run("unknown_sleep_state", test_unknown_sleep_state);
   test_run("suspend_while_prepare_queued", test_suspend_while_prepare_queued);
   test_run("unobserved_suspend_reported_lazily",
            test_unobserved_suspend_reported_lazily);
