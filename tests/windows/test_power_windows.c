@@ -27,7 +27,7 @@ struct notification {
 static struct notification g_notification;
 static bool g_suspend_on_register;
 static bool g_registration_fails;
-static bool fail_pin, fail_lock;
+static bool fail_unregister, fail_pin, fail_lock;
 static unsigned pins;
 extern BOOL(WINAPI* __real___imp_VirtualLock)(LPVOID, SIZE_T);
 static BOOL WINAPI lock_pages(LPVOID addr, SIZE_T size) {
@@ -66,6 +66,7 @@ DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
 DWORD WINAPI
 __wrap_PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY registration) {
   CHECK(registration == &g_notification);
+  if (fail_unregister) return ERROR_ACCESS_DENIED;
   for (size_t i = 0; g_wiped_before_unregister && i < BLOCK_SIZE; ++i) {
     CHECK(g_wiped_before_unregister[i] == 0);
   }
@@ -406,6 +407,11 @@ int main(void) {
   fail_pin = true;
   CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED && pins == 1);
   fail_pin = false;
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  fail_unregister = true;
+  CHECK(korsak_shutdown() == KORSAK_ERR_BACKEND);
+  CHECK(korsak_capabilities() == 0);
+  fail_unregister = false;
   g_registration_fails = true;
   CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED);
   g_registration_fails = false;
