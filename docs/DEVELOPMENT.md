@@ -75,7 +75,7 @@ constants and `snake_case` internals) so the public API stays stable.
 | --- | --- |
 | `KORSAK_BUILD_TESTS` | On by default at the top level. Builds the tests and registers them, and the examples, with CTest. |
 | `KORSAK_BUILD_EXAMPLES` | On by default at the top level. Builds `examples/`. Set it and `KORSAK_BUILD_TESTS` to `OFF` for a library-only build. |
-| `KORSAK_INSTALL` | Defaults to on only at the top level. |
+| `KORSAK_INSTALL` | Defaults to on only at the top level. Sanitizer builds cannot be installed. |
 | `KORSAK_SANITIZER` | Linux only. Empty by default. Set to `address` for ASan plus UBSan or `thread` for TSan. |
 
 The CMake targets are `korsak_static` and `korsak_shared`. When building via

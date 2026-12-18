@@ -134,7 +134,9 @@ if(WIN32)
     endif()
 endif()
 
-if(KORSAK_INSTALL)
+if(KORSAK_INSTALL AND korsak_sanitizers)
+    install(CODE "message(FATAL_ERROR \"Cannot install a sanitizer build\")")
+elseif(KORSAK_INSTALL)
 install(TARGETS korsak_shared korsak_static
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
