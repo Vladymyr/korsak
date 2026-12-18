@@ -168,8 +168,17 @@ static void test_fork_lifecycle(void) {
   TEST_ASSERT(!pthread_join(other, NULL));
   pthread_barrier_destroy(&entered);
 }
+static void test_owner_change(void) {
+  const char* name = "org.freedesktop.login1";
+  TEST_ASSERT(korsak_owner_changed(":1.2", name, ":1.2", ":1.3"));
+  TEST_ASSERT(
+      !korsak_owner_changed(":1.2", "org.example.Other", ":1.2", ":1.3"));
+  TEST_ASSERT(!korsak_owner_changed(":1.2", name, ":1.1", ":1.3"));
+  TEST_ASSERT(!korsak_owner_changed(":1.2", name, ":1.2", ":1.2"));
+}
 int main(void) {
   test_run("uncertain_retry", test_uncertain_retry);
+  test_run("owner_change", test_owner_change);
   test_run("fork_lifecycle", test_fork_lifecycle);
   test_run("power_reports", test_reports);
   return 0;

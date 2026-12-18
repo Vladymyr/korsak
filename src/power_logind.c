@@ -59,6 +59,12 @@ static bool resolve_owner(struct logind* logind) {
   return resolved;
 }
 
+bool korsak_owner_changed(const char* current, const char* name,
+                          const char* old_owner, const char* new_owner) {
+  return strcmp(name, LOGIN_NAME) == 0 && strcmp(old_owner, current) == 0 &&
+         strcmp(new_owner, current) != 0;
+}
+
 static int owner_changed(sd_bus_message* msg, void* userdata,
                          sd_bus_error* error) {
   (void)error;
@@ -70,8 +76,8 @@ static int owner_changed(sd_bus_message* msg, void* userdata,
   if (sender && strcmp(sender, DBUS_NAME) == 0 &&
       sd_bus_message_has_signature(msg, "sss") > 0 &&
       sd_bus_message_read(msg, "sss", &name, &old_owner, &new_owner) > 0 &&
-      strcmp(name, LOGIN_NAME) == 0 && strcmp(old_owner, logind->owner) == 0 &&
-      strcmp(new_owner, logind->owner) != 0 && set_owner(logind, new_owner)) {
+      korsak_owner_changed(logind->owner, name, old_owner, new_owner) &&
+      set_owner(logind, new_owner)) {
     logind->pending = OWNER_CHANGED;
   }
   return 0;

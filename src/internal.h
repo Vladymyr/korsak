@@ -26,6 +26,8 @@ bool korsak_power_resume(void);
 
 #ifndef _WIN32
 uint32_t korsak_mem_probe(struct korsak_block* block);
+bool korsak_owner_changed(const char* current, const char* name,
+                          const char* old_owner, const char* new_owner);
 bool korsak_power_ready(void);
 bool korsak_power_stopping(void);
 void korsak_power_set_inhibitor(int fd);
