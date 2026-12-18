@@ -43,6 +43,12 @@ endfunction()
 # Unit tests (no system bus)
 korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak_static)
 korsak_add_unit_test(test_unit_shared    test_unit_lifecycle.c korsak_shared)
+    # A host exporting its own symbols must keep its static Korsak copy private.
+    target_link_options(test_unit_lifecycle PRIVATE -rdynamic)
+    add_test(NAME test_static_visibility COMMAND "${CMAKE_NM}" -D --defined-only
+        $<TARGET_FILE:test_unit_lifecycle>)
+    set_tests_properties(test_static_visibility PROPERTIES
+        LABELS unit FAIL_REGULAR_EXPRESSION " korsak_")
 target_compile_definitions(test_unit_lifecycle PRIVATE KORSAK_WRAP_WAIT)
 target_link_options(test_unit_lifecycle PRIVATE LINKER:--wrap=pthread_cond_wait)
 korsak_add_unit_test(test_unit_power test_unit_power.c korsak_static)

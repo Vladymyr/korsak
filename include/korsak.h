@@ -21,6 +21,8 @@
 #else
 #define KORSAK_API
 #endif
+#elif defined(KORSAK_BUILDING_STATIC)
+#define KORSAK_API
 #elif defined(__GNUC__) || defined(__clang__)
 #define KORSAK_API __attribute__((visibility("default")))
 #else

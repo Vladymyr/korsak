@@ -94,7 +94,8 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
   mechanism. A handle API would still allow a caller to retain a pointer.
 - Each loaded copy of Korsak has one instance and its own application hold.
   A static library and a DLL or .so in the same process have independent
-  instances. Use the same copy for all related calls. Forward
+  instances. On Linux, static symbols stay hidden even with `-rdynamic`, so a
+  host and each statically linked plugin have separate instances. Use the same copy for all related calls. Forward
   application-owned events in process, supply their deadlines, and coordinate
   overlapping sources so only the first acquires and the last releases the hold.
 - Each allocation consumes at least one locked page. On a 4 KiB page system,
