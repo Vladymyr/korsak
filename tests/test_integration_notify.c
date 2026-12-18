@@ -1,6 +1,25 @@
 #include "dbus_test_util.h"
 
+#include <fcntl.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
+
+static _Atomic(void*) shutdown_block;
+static atomic_bool observed_wipe;
+
+int __real_close(int fd);
+__attribute__((used)) int __wrap_close(int fd) {
+  /* The mock inhibitor is the write end of a pipe. Check before EOF. */
+  void* block = atomic_load(&shutdown_block);
+  struct stat st;
+  if (block && fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode) &&
+      (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY) {
+    TEST_ASSERT(test_is_all_zero(block, 16));
+    atomic_store(&shutdown_block, NULL);
+    atomic_store(&observed_wipe, true);
+  }
+  return __real_close(fd);
+}
 
 enum { LOGIND_DELAY_MS = 5000, EXPECTED_RELEASE_MS = 1000 };
 
@@ -129,6 +148,11 @@ static void on_resume(void* user, korsak_sanitize_result result) {
   pause_callback(c->pause_resume);
   void* block;
   TEST_ASSERT_STATUS(korsak_alloc(16, &block), KORSAK_OK);
+  if (c->pause_resume) {
+    test_fill_pattern(block, 16, 42);
+    atomic_store(&shutdown_block, block);
+    return;
+  }
   TEST_ASSERT_STATUS(korsak_free(block), KORSAK_OK);
 }
 
@@ -373,6 +397,7 @@ static void test_shutdown_during_app_resume(void) {
   pthread_barrier_wait(&gate.release);
   TEST_ASSERT(pthread_join(app, NULL) == 0 && pthread_join(stop, NULL) == 0);
   TEST_ASSERT(c.quiesces == 1 && c.resumes == 1 && atomic_load(&finished));
+  TEST_ASSERT(atomic_load(&observed_wipe));
   TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
   TEST_ASSERT(pthread_barrier_destroy(&gate.entered) == 0);
   TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);

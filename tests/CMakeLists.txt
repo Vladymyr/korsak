@@ -63,5 +63,5 @@ korsak_add_integration_test(test_integration_clock          test_integration_clo
 target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime
     LINKER:--wrap=sd_bus_get_property_trivial)
 korsak_add_integration_test(test_integration_notify         test_integration_notify.c)
-target_link_options(test_integration_notify PRIVATE LINKER:--wrap=clock_gettime
+target_link_options(test_integration_notify PRIVATE LINKER:--wrap=close LINKER:--wrap=clock_gettime
     LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)
