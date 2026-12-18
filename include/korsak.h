@@ -43,7 +43,7 @@ typedef enum korsak_status {
   KORSAK_ERR_SUSPENDING = 4,  /* allocation paused during a transition */
   KORSAK_ERR_LOCK = 5,        /* memory locking failed (e.g. RLIMIT_MEMLOCK) */
   KORSAK_ERR_NODUMP = 6,      /* core-dump exclusion failed */
-  KORSAK_ERR_BACKEND = 7,     /* OS power/thread backend failure */
+  KORSAK_ERR_BACKEND = 7,     /* OS setup or resource release failure */
   KORSAK_ERR_UNSUPPORTED = 8, /* a required capability is unavailable */
   KORSAK_ERR_QUIESCE_REFUSED = 9 /* on_quiesce refused an application event */
 } korsak_status;
@@ -150,7 +150,17 @@ typedef struct korsak_config {
 /* Start the instance and its power monitor. Thread-safe.
  * Each loaded copy of Korsak has one instance and its own application hold.
  * Use the same copy for all related calls.
- * Concurrent or repeated init returns KORSAK_ERR_STATE. Reinitialize after
+ * KORSAK_OK can start inside a sleep transition. Allocation then returns
+ * KORSAK_ERR_SUSPENDING, last_sanitize is UNKNOWN and on_resume can run
+ * without a preceding on_quiesce. Wait for resume before loading secrets.
+ * KORSAK_ERR_INVALID means NULL config, missing mandatory callbacks,
+ * nonzero flags or unknown capability bits. Correct the configuration.
+ * KORSAK_ERR_UNSUPPORTED means a required capability is missing. Do not
+ * weaken requirements automatically. KORSAK_ERR_NOMEM means probe allocation
+ * failed. KORSAK_ERR_BACKEND means OS setup or probe cleanup failed.
+ * Failed startup leaves the instance off. Retry after fixing the cause.
+ * Concurrent or repeated init returns KORSAK_ERR_STATE without changing
+ * the existing instance. Reinitialize after
  * shutdown. Init can succeed without monitoring unless required_caps demands
  * it. On Windows, setting up monitoring pins the containing module until exit.
  * On Linux, a child forked during an active instance or its startup or
@@ -163,7 +173,14 @@ KORSAK_API korsak_status korsak_init(const korsak_config* config);
  * equivalent and never advertises KORSAK_CAP_NODUMP. Failure to apply a
  * required protection fails the allocation. A Windows working-set quota
  * failure returns KORSAK_ERR_LOCK. The application owns the quota.
- * On failure, set *out to NULL if out is non-NULL. Thread-safe. */
+ * KORSAK_OK transfers the block to the caller. KORSAK_ERR_INVALID means
+ * zero size or NULL out. KORSAK_ERR_STATE means no usable instance or an
+ * instance change during allocation. Wait for resume on KORSAK_ERR_SUSPENDING.
+ * KORSAK_ERR_NOMEM includes size overflow and mapping failure. Check page
+ * size or OS configuration on KORSAK_ERR_BACKEND. On KORSAK_ERR_LOCK or
+ * KORSAK_ERR_NODUMP, restore the required protection before retrying.
+ * On failure no block is registered and *out is NULL if supplied. Thread-safe.
+ */
 KORSAK_API korsak_status korsak_alloc(size_t size, void** out);
 
 /* Wipe and release ptr. The caller must first stop other accesses to it.
@@ -191,8 +208,11 @@ KORSAK_API korsak_status korsak_free(void* ptr);
  * RESUME ignores budget_ms and releases the application hold. It calls
  * on_resume only when no OS hold remains. For a one-shot wipe, send RESUME
  * after a successful SUSPEND. Duplicate SUSPEND and unmatched RESUME return
- * KORSAK_ERR_STATE. An unknown event returns KORSAK_ERR_INVALID. Shutdown
- * may cancel a SUSPEND in progress with KORSAK_ERR_STATE. */
+ * KORSAK_ERR_STATE. An unknown event returns KORSAK_ERR_INVALID. Neither
+ * changes the holds. KORSAK_OK on RESUME releases the application hold.
+ * KORSAK_ERR_STATE also covers an unavailable instance or shutdown canceling
+ * either event. Shutdown discards holds and can wipe after a refusal.
+ * Only pair RESUME with a successful SUSPEND. */
 KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
 
 /* Stop new events, discard outstanding holds and wait for callbacks already
@@ -203,7 +223,11 @@ KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
  * threads have stopped accessing managed memory. Shutdown does not wait for
  * korsak_free() calls on other threads to return. If release must complete
  * before shutdown, wait for those calls to return before calling
- * korsak_shutdown(). Concurrent lifecycle calls return KORSAK_ERR_STATE. */
+ * korsak_shutdown(). KORSAK_ERR_STATE means there is no active instance,
+ * another lifecycle call is in progress or this caller cannot shut down.
+ * That call changes nothing. KORSAK_OK and KORSAK_ERR_BACKEND both leave
+ * the instance off and all pointers invalid. The latter reports failed
+ * OS cleanup. Investigate it before reinitializing. */
 KORSAK_API korsak_status korsak_shutdown(void);
 
 /* Return the live KORSAK_CAP_* bitmask without locking. Returns 0 before
