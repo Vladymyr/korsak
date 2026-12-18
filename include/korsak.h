@@ -113,7 +113,9 @@ typedef enum korsak_sanitize_result {
  * OS refusal. If backend loss releases the last hold, or an OS wake arrives
  * with no hold, the callback receives KORSAK_SANITIZE_UNKNOWN. Managed memory
  * may be accessed again at the same addresses. After an accepted quiesce,
- * reconstruct secrets in the zeroed buffers. For any result other than
+ * reconstruct secrets in the zeroed buffers only when safe. Backend loss
+ * can trigger on_resume before sleep. In that case, independently verify
+ * that it is safe to restore secrets. For any result other than
  * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
  *
  * on_caps_change(user, caps) is optional. It reports changes from the

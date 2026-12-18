@@ -38,6 +38,10 @@ application can forward its own events (for example from Linux acpid or zzz, or
 a Windows service's `SERVICE_CONTROL_POWEREVENT` handler) through
 `korsak_notify` even without native notifications.
 
+If the bus or logind disappears during preparation, Korsak can call
+`on_resume` with `KORSAK_SANITIZE_UNKNOWN` before the system sleeps. Wait
+until you independently confirm it is safe to restore secrets.
+
 On Windows, PowrProf events carry no wake identifier. If a resume event from one
 wake arrives after the next suspend notice, it can reopen allocation and let
 `on_resume` repopulate secrets before that sleep. This ordering has not been
