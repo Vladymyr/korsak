@@ -109,7 +109,8 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
 - On Linux, a child forked from an initialized process cannot use Korsak or
   retain the parent's inhibitor. The child sees zero-filled managed pages via
   `MADV_WIPEONFORK` or the `pthread_atfork` fallback. This guarantee excludes
-  raw `clone` and `vfork` calls that skip the handlers.
+  calls that skip the handlers, including glibc `_Fork()`, `syscall(SYS_fork)`,
+  raw `clone` and `vfork`.
 - On Windows, registering native power notifications pins the containing module
   until process exit, so a DLL using Korsak cannot be unloaded afterwards.
 
