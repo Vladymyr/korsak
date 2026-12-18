@@ -149,13 +149,21 @@ endif()
 if(KORSAK_INSTALL AND korsak_sanitizers)
     install(CODE "message(FATAL_ERROR \"Cannot install a sanitizer build\")")
 elseif(KORSAK_INSTALL)
+    include(CMakePackageConfigHelpers)
+    set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/korsak")
+    configure_package_config_file(cmake/korsakConfig.cmake.in korsakConfig.cmake
+        INSTALL_DESTINATION "${package_dir}")
+    write_basic_package_version_file(korsakConfigVersion.cmake COMPATIBILITY SameMajorVersion)
+    install(EXPORT korsakTargets NAMESPACE korsak:: DESTINATION "${package_dir}")
+    install(FILES "${PROJECT_BINARY_DIR}/korsakConfig.cmake"
+        "${PROJECT_BINARY_DIR}/korsakConfigVersion.cmake" DESTINATION "${package_dir}")
     if(NOT KORSAK_BUILD_SHARED)
         set(korsak_pc_requires "${korsak_pc_requires_private}")
         set(korsak_pc_requires_private "")
         string(APPEND korsak_pc_libs_extra " ${korsak_pc_libs_private}")
         set(korsak_pc_libs_private "")
     endif()
-    install(TARGETS ${korsak_targets}
+    install(TARGETS ${korsak_targets} EXPORT korsakTargets
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
