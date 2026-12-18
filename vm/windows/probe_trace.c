@@ -128,12 +128,15 @@ static ULONG CALLBACK trace_notification(void* context, ULONG event,
         10000000u * trace.wipe_ticks / (uint64_t)counter_frequency.QuadPart;
     char fields[192];
     format_wake_times(fields, sizeof(fields), &wake);
+    extern SRWLOCK g_log_lock;
+    AcquireSRWLockExclusive(&g_log_lock);
     printf("EVENT=OS_NOTIFY event=%lu tid=%lu entry_unix_us=%" PRIu64
            " return_unix_us=%" PRIu64
            " delivered=%d blocks=%u wipe_100ns=%" PRIu64 " seq=%ld %s\n",
            event, GetCurrentThreadId(), entry, returned, delivered,
            trace.blocks, wipe_100ns, seq, fields);
     fflush(stdout);
+    ReleaseSRWLockExclusive(&g_log_lock);
   }
   return status;
 }

@@ -33,7 +33,7 @@ struct probe {
   unsigned resume_count;
 };
 
-static SRWLOCK g_log_lock = SRWLOCK_INIT;
+SRWLOCK g_log_lock = SRWLOCK_INIT;
 static HANDLE g_stop;
 
 static const char* result_name(korsak_sanitize_result result) {
