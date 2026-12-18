@@ -29,7 +29,7 @@ For exposure through other mappings, dumps or physical access, see the
 | D7 | For an OS event, subtract elapsed dispatch time and a 50 ms wipe margin from the delay budget (`InhibitDelayMaxUSec` on Linux, estimated 2 s on Windows). Pass zero if the budget is exhausted, the awake clock fails or Linux holds no inhibitor. At init and just before each final resume callback, record a lower bound on sleep-inclusive time minus awake time. After wiping, require a valid upper-bound sample within 50 ms of that baseline for `OK`. Measuring from when secrets could be populated also covers sleep while a notification waited behind another callback. |
 | D8 | On Linux, attempt to reacquire the logind delay inhibitor on `PrepareForSleep(false)` before dispatching resume, so the application can check `KORSAK_CAP_SUSPEND_DELAY` before rebuilding secrets. Windows keeps one PowrProf registration across cycles and has no per-cycle delay inhibitor. |
 | D9 | Distinguish `KORSAK_ERR_LOCK` from `KORSAK_ERR_NODUMP` (Linux only). Report live capabilities and the last sanitization result so callers can act on the failed protection. |
-| D10 | On Linux, install a `pthread_atfork` handler so a child forked from an active instance closes its copy of the inhibitor and marks Korsak unusable; it cannot safely share sd-bus objects or delay the parent's suspend. Mark file descriptors close-on-exec, and link the shared library with `-z nodelete` so the handler stays valid after `dlclose`. On Windows, pin the containing module during power registration so queued OS callbacks stay valid after shutdown or DLL unload. |
+| D10 | On Linux, install a `pthread_atfork` handler so a child forked from an active instance closes its copy of the inhibitor and marks Korsak unusable; it cannot safely share sd-bus objects or delay the parent's suspend. Mark file descriptors close-on-exec, and link the shared library with `-z nodelete` so the handler stays valid after `dlclose`, and with `-z now` so the child never enters the lazy symbol resolver. On Windows, pin the containing module during power registration so queued OS callbacks stay valid after shutdown or DLL unload. |
 | D11 | A thread-local flag rejects init, notify and shutdown inside callbacks with `KORSAK_ERR_STATE`. Allocation inside quiesce returns `KORSAK_ERR_SUSPENDING`. A callback cannot wait for itself. |
 | D12 | Skip `atexit` handlers to avoid races with C++ or Rust teardown. On exit without shutdown the kernel reclaims the resources without a Korsak wipe. |
 | D13 | On Linux, accept sleep signals only from the current unique D-Bus owner of `org.freedesktop.login1`. Resolve it with `GetNameOwner` and track `NameOwnerChanged`. Directed signals can bypass match rules and otherwise trigger an unwanted wipe. |
@@ -71,10 +71,10 @@ Korsak retains ownership for another release attempt at shutdown.
 ## Power backends
 
 Linux uses sd-bus on the system bus. The event thread checks `PreparingForSleep`
-before taking the inhibitor and again afterward. If the first read shows sleep
-preparation, it skips the inhibitor. A failed read at startup prevents backend
-activation. Init fails if either power capability is required. Otherwise the
-thread retries.
+before taking the inhibitor. If the read shows sleep preparation, it skips the
+inhibitor. Otherwise it checks again after taking it. A failed read at startup
+prevents backend activation. Init fails if either power capability is required.
+Otherwise the thread retries.
 
 To acquire the inhibitor, the thread reads `InhibitDelayMaxUSec` and calls
 `Inhibit("sleep", "korsak", "Zeroizing sensitive memory", "delay")`, duplicating the
@@ -89,9 +89,9 @@ On `PrepareForSleep(false)`, the thread rechecks `PreparingForSleep` and keeps
 the OS hold if the next sleep is already in preparation. A failed wake read
 counts as backend loss and ends the OS hold with `UNKNOWN`.
 
-After a disconnect or failed activation or wake check, the thread retries
-after 1 s, doubling to 60 s and resetting on success. Shutdown interrupts the
-wait. If sleep preparation is underway at reconnect, Korsak takes the OS hold
+After a disconnect or a failed check at activation, wake or owner change, the
+thread retries after 1 s, doubling to 60 s and resetting on success. Shutdown
+interrupts the wait. If sleep preparation is underway at reconnect, Korsak takes the OS hold
 and quiesces with a zero budget.
 
 Windows registers a PowrProf callback with `PowerRegisterSuspendResumeNotification`.
