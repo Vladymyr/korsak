@@ -345,7 +345,7 @@ static bool quiesce(uint32_t budget) {
   return quiesced;
 }
 
-void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono) {
+void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono, bool wake) {
   korsak_mutex_lock(&g_mu);
   wait_for_event();
   if (g_state == OFF || g_state == STOPPING) {
@@ -362,6 +362,7 @@ void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono) {
     if (!g_wiped) {
       (void)quiesce(quiesce_budget(delay_usec, start_mono));
     }
+    if (wake) g_last_result = KORSAK_SANITIZE_UNKNOWN;
   }
   /* Shutdown may have begun during quiesce, even one the app refused. */
   wipe_if_stopping();
@@ -407,10 +408,10 @@ static bool power_resume(bool backend_lost) {
              (!backend_lost || (g_holders & OS_HOLD))) {
     bool had_os_hold = (g_holders & OS_HOLD) != 0;
     g_holders &= ~(unsigned)OS_HOLD;
+    if (backend_lost || (!had_os_hold && !g_holders)) {
+      g_last_result = KORSAK_SANITIZE_UNKNOWN;
+    }
     if (g_holders == 0) {
-      if (backend_lost || !had_os_hold) {
-        g_last_result = KORSAK_SANITIZE_UNKNOWN;
-      }
       resume();
     }
     handled = true;

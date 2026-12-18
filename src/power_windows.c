@@ -68,7 +68,7 @@ static ULONG CALLBACK power_callback(void* context, ULONG event,
         g_suspend_seen = true;
         /* Upper bound: the fallback below must not overstate sleep. */
         g_suspend_bias_valid = sleep_bias(true, &g_suspend_bias);
-        korsak_power_prepare(timed ? 2000000 : 0, received_at);
+        korsak_power_prepare(timed ? 2000000 : 0, received_at, false);
         break;
       case PBT_APMRESUMEAUTOMATIC:
         /* Windows sends AUTOMATIC first. If the user-resume callback

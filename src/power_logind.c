@@ -149,7 +149,7 @@ static bool monitor_owner(struct logind* logind, bool wake) {
     /* Init takes an OS hold before opening allocation. During recovery,
      * quiesce with zero budget. The matching wake re-arms and resumes. */
     korsak_power_set_events(true);
-    korsak_power_prepare(0, 0);
+    korsak_power_prepare(0, 0, wake);
     logind->inhibited = false;
   } else if (wake) {
     (void)korsak_power_resume();
@@ -199,7 +199,7 @@ static void dispatch_event(struct logind* logind) {
       uint64_t start_mono = 0;
       bool timed = korsak_clock_usec(false, &start_mono);
       korsak_power_prepare(timed && logind->inhibited ? logind->delay_usec : 0,
-                           start_mono);
+                           start_mono, false);
       logind->inhibited = false;
       break;
     }

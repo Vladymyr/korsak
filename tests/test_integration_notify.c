@@ -199,6 +199,7 @@ static void test_late_wake_zero_budget(void) {
   TEST_ASSERT(c.resumes == 0 && c.quiesces == 1 && c.budget == 0);
   TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
+  TEST_ASSERT(c.resumes == 1 && c.result == KORSAK_SANITIZE_UNKNOWN);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
@@ -269,6 +270,8 @@ static void test_app_retries_os_refusal(void) {
   TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 400),
                      KORSAK_ERR_QUIESCE_REFUSED);
   TEST_ASSERT(c.quiesces == 2 && c.budget == 400 && c.resumes == 0);
+  void* denied;
+  TEST_ASSERT_STATUS(korsak_alloc(16, &denied), KORSAK_ERR_SUSPENDING);
   TEST_ASSERT(test_check_pattern(secret, 128, 42));
   TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
 

@@ -21,7 +21,7 @@ bool korsak_mem_unmap(const struct korsak_block* block);
 bool korsak_power_start(void);
 bool korsak_power_stop(void);
 void korsak_power_set_events(bool available);
-void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono);
+void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono, bool wake);
 bool korsak_power_resume(void);
 
 #ifndef _WIN32

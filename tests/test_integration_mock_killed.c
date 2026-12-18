@@ -77,9 +77,16 @@ static void test_mock_killed_mid_cycle(void) {
   pthread_mutex_unlock(&s.mu);
   TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 5000u));
 
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
   /* Kill the mock mid-cycle (no PrepareForSleep(false) will ever arrive). */
   TEST_ASSERT(kill(mock_pid, SIGKILL) == 0);
 
+  uint64_t deadline = test_now_ns() + 5000000000ULL;
+  while (korsak_last_sanitize() != KORSAK_SANITIZE_UNKNOWN) {
+    TEST_ASSERT(test_now_ns() < deadline);
+    test_sleep_ms(1);
+  }
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
   /* Korsak must call on_resume(KORSAK_SANITIZE_UNKNOWN) and clear caps. */
   pthread_mutex_lock(&s.mu);
   dl = test_deadline_monotonic(5000u);

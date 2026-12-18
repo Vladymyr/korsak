@@ -110,11 +110,13 @@ typedef enum korsak_sanitize_result {
  * may have no matching resume.
  *
  * on_resume(user, result) runs when the last hold ends, including after an
- * OS refusal. If backend loss releases the last hold, or an OS wake arrives
- * with no hold, the callback receives KORSAK_SANITIZE_UNKNOWN. Managed memory
- * may be accessed again at the same addresses. After an accepted quiesce,
- * reconstruct secrets in the zeroed buffers only when safe. Backend loss
- * can trigger on_resume before sleep. In that case, independently verify
+ * OS refusal. Losing the backend during an OS hold sets the result to
+ * KORSAK_SANITIZE_UNKNOWN even if an application hold delays the callback.
+ * An unmatched OS wake also gives UNKNOWN when no hold exists or the next
+ * prepare overlaps the wake.
+ * Managed memory may be accessed again at the same addresses. After an accepted
+ * quiesce, reconstruct secrets in the zeroed buffers only when safe. Backend
+ * loss can trigger on_resume before sleep. In that case, independently verify
  * that it is safe to restore secrets. For any result other than
  * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
  *
