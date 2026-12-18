@@ -132,7 +132,8 @@ still need calibration under NTP slew, VM pause and live migration.
 | OS power notifications | [power_logind.c](../src/power_logind.c), [power_windows.c](../src/power_windows.c) |
 
 Linux maps pages with `mmap`, excludes them from core dumps with `madvise`
-(`MADV_DONTDUMP`, plus best-effort `MADV_WIPEONFORK`), locks them with `mlock`,
+(`MADV_DONTDUMP`, plus best-effort `MADV_WIPEONFORK`, `MADV_UNMERGEABLE`
+and `MADV_NOHUGEPAGE`), locks them with `mlock`,
 wipes them with `explicit_bzero` (falling back to `memset` followed by a
 compiler barrier with the mapping pointer as input and a memory clobber) and
 releases them with `munmap`. Windows allocates and commits pages with

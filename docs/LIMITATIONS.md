@@ -8,6 +8,7 @@ encryption and the application's own handling of secrets. [Exact security guaran
 | Exposure | Limit |
 | --- | --- |
 | Copies | A single copy can disclose the secret after a successful wipe. Use secrets in place. CPU registers, stack spills, ordinary heap objects, formatted output and crypto-library state remain outside the registry. Even `explicit_bzero` or `SecureZeroMemory` may cause a register spill. |
+| Linux page merging | Korsak marks managed pages unmergeable at allocation. Turning `PR_SET_MEMORY_MERGE` off and back on makes existing blocks eligible for KSM again. |
 | Swap and hibernation | `mlock` and `VirtualLock` keep pages resident. Both OSes can still write locked pages to a hibernation image. Only a timely pre-suspend wipe covers that image. Linux `memfd_secret` would prevent hibernation machine-wide while secret pages exist. Korsak does not use it. |
 | Dumps and inspection | On Linux, `MADV_DONTDUMP` excludes managed pages from process core dumps, while kernel crash dumps (kdump), debuggers and `/proc/<pid>/mem` can still read them. Windows lacks per-region dump exclusion (process dumps, kernel dumps, debuggers and `ReadProcessMemory` can still read managed pages) and never sets `KORSAK_CAP_NODUMP`. macOS also lacks an equivalent. |
 | Physical and privileged access | Kernel, root or administrator access, DMA, hypervisor snapshots, live forensics and cold boot are outside the threat model. Other memory stays in DRAM during suspend-to-RAM. |

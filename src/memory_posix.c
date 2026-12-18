@@ -33,6 +33,12 @@ korsak_status korsak_mem_map(size_t size, struct korsak_block* block) {
   if (status != KORSAK_OK) {
     return status;
   }
+#ifdef MADV_UNMERGEABLE
+  (void)madvise(block->base, block->map_len, MADV_UNMERGEABLE);
+#endif
+#ifdef MADV_NOHUGEPAGE
+  (void)madvise(block->base, block->map_len, MADV_NOHUGEPAGE);
+#endif
   if (madvise(block->base, block->map_len, MADV_DONTDUMP) != 0) {
     return KORSAK_ERR_NODUMP;
   }

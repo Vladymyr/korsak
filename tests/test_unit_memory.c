@@ -392,6 +392,7 @@ static enum injection action;
 static void* rejected;
 static bool reject_wipe;
 static bool reject_discard, reject_remap, remapped;
+static _Thread_local bool unmergeable, small_pages;
 void* __real_mmap(void*, size_t, int, int, int, off_t);
 __attribute__((used)) void* __wrap_mmap(void* base, size_t len, int prot,
                                         int flags, int fd, off_t offset) {
@@ -404,6 +405,12 @@ __attribute__((used)) void* __wrap_mmap(void* base, size_t len, int prot,
 
 int __real_madvise(void*, size_t, int);
 __attribute__((used)) int __wrap_madvise(void* addr, size_t len, int advice) {
+#ifdef MADV_UNMERGEABLE
+  if (advice == MADV_UNMERGEABLE) unmergeable = true;
+#endif
+#ifdef MADV_NOHUGEPAGE
+  if (advice == MADV_NOHUGEPAGE) small_pages = true;
+#endif
   if (advice == MADV_DONTDUMP && action != NORMAL) {
     enum injection current = action;
     action = NORMAL;
@@ -439,9 +446,16 @@ static void check_fork_child(void) {
 
   TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
   TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  unmergeable = small_pages = false;
   void* parent_buf = NULL;
   TEST_ASSERT_STATUS(korsak_alloc(4096u, &parent_buf), KORSAK_OK);
   TEST_ASSERT(parent_buf != NULL);
+#ifdef MADV_UNMERGEABLE
+  TEST_ASSERT(unmergeable);
+#endif
+#ifdef MADV_NOHUGEPAGE
+  TEST_ASSERT(small_pages);
+#endif
   test_fill_pattern(parent_buf, 4096u, 0x77u);
 
   pid_t pid = fork();
