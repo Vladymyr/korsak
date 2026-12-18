@@ -16,8 +16,9 @@ if [ "$#" -lt 1 ]; then
     exit 2
 fi
 
-# Give each background job its own group so cleanup also reaches descendants.
-set -m
+# CTest 3.28 kills the process tree on timeout, bypassing EXIT cleanup.
+# The shorter command timeout lets this shell clean up first.
+set +m
 TMPDIR_MOCK="$(mktemp -d "${TMPDIR:-/tmp}/korsak-mock-logind.XXXXXX")"
 DBUS_PID=""
 MOCK_PID=""
@@ -32,12 +33,12 @@ cleanup() {
         pids+=("$pid")
     done < <(jobs -p)
     for pid in "${pids[@]}"; do
-        [ -z "$pid" ] || kill -TERM -- "-$pid" 2>/dev/null || true
+        [ -z "$pid" ] || kill -TERM -- "$pid" 2>/dev/null || true
     done
     for ((attempt = 0; attempt < 20; attempt++)); do
         pending=false
         for pid in "${pids[@]}"; do
-            if [ -n "$pid" ] && kill -0 -- "-$pid" 2>/dev/null; then
+            if [ -n "$pid" ] && kill -0 -- "$pid" 2>/dev/null; then
                 pending=true
             fi
         done
@@ -46,7 +47,7 @@ cleanup() {
     done
     for pid in "${pids[@]}"; do
         if [ -n "$pid" ]; then
-            kill -KILL -- "-$pid" 2>/dev/null || true
+            kill -KILL -- "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
         fi
     done
@@ -148,6 +149,11 @@ restart_mock() {
 restart_bus() {
     wait "$DBUS_PID" 2>/dev/null || true
     kill -TERM "$MOCK_PID" 2>/dev/null || true
+    for ((attempt=0;attempt<20;attempt++)); do
+        kill -0 "$MOCK_PID" 2>/dev/null || break
+        sleep 0.025
+    done
+    kill -KILL "$MOCK_PID" 2>/dev/null || true
     wait "$MOCK_PID" 2>/dev/null || true
     start_bus
     start_mock
