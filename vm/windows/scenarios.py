@@ -12,7 +12,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from control import Agent, GUEST, STATE, connect_qmp, scan_image
+from control import Agent, GUEST, STATE, connect_qmp, scan_image, vm_running
 
 
 BUILD = STATE / "build"
@@ -362,7 +362,7 @@ def s4(out):
             result["qmp_hibernate"] = "socket closed"
     finally:
         qmp.close()
-    retry(lambda: True if not (STATE / "qemu.pid").exists() else None, timeout=120)
+    retry(lambda: True if not vm_running() else None, timeout=120)
     if "dump" not in result:
         try:
             image = extract_hiberfil(out)

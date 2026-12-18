@@ -1,5 +1,8 @@
 import unittest
 
+from unittest.mock import Mock, patch
+
+from control import vm_running
 from scenarios import resume_lines, slow_quiesce_passed
 
 
@@ -9,6 +12,12 @@ LOG = (b"EVENT=QUIESCE_RETURN cycle=1 return=true elapsed_awake_ms=5000\n"
 
 
 class ProbeTests(unittest.TestCase):
+    def test_stale_pid(self):
+        pidfile = Mock()
+        pidfile.read_text.return_value = "1234"
+        with patch("control.os.kill", side_effect=ProcessLookupError):
+            self.assertFalse(vm_running(pidfile))
+
     def test_late_wipe(self):
         counts = {"secret": 10, "control": 1}
         result, _, valid = resume_lines(LOG, 1)

@@ -20,7 +20,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from control import Agent, GUEST, STATE, connect_qmp, scan_image
+from control import Agent, GUEST, STATE, connect_qmp, scan_image, vm_running
 from scenarios import VM_SCRIPT, agent_ping, metrics, qmp_event, resume_lines, retry
 
 PAGE_SIZE = 4096
@@ -292,7 +292,7 @@ def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool 
     """Run one S4 hibernation cycle (normal or refusal), extract & verify hiberfil.sys."""
     env = os.environ.copy()
     env["KORSAK_WINDOWS_VGA"] = "none"
-    if not (STATE / "qemu.pid").exists():
+    if not vm_running():
         subprocess.run(["bash", str(VM_SCRIPT), "boot"], env=env, check=True)
     retry(agent_ping, timeout=180, interval=3)
 
@@ -328,7 +328,7 @@ def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool 
     finally:
         qmp.close()
 
-    retry(lambda: True if not (STATE / "qemu.pid").exists() else None, timeout=120, interval=1)
+    retry(lambda: True if not vm_running() else None, timeout=120, interval=1)
     time.sleep(2)
 
     hib_path = out_dir / f"hiberfil-{mode}.sys"
@@ -425,11 +425,11 @@ def main() -> int:
             print(f"{mode.upper()}: {res['result']}", flush=True)
             failed |= res["result"] != "PASS"
     finally:
-        if (STATE / "qemu.pid").exists():
+        if vm_running():
             try:
                 with Agent() as agent:
                     agent.start(r"C:\Windows\System32\shutdown.exe", ["/s", "/t", "0"])
-                retry(lambda: True if not (STATE / "qemu.pid").exists() else None, timeout=120, interval=1)
+                retry(lambda: True if not vm_running() else None, timeout=120, interval=1)
             except Exception as exc:
                 print(f"Warning: could not cleanly shut down guest: {exc}", file=sys.stderr)
     return int(failed)

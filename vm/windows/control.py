@@ -20,6 +20,17 @@ STATE = Path(os.environ.get("KORSAK_WINDOWS_DIR", "~/korsak-vms/windows")).expan
 GUEST = r"C:\Korsak"
 
 
+def vm_running(pidfile=STATE / "qemu.pid"):
+    try:
+        pid = int(pidfile.read_text())
+        if pid <= 1:
+            raise ValueError("invalid QEMU pid")
+        os.kill(pid, 0)
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return True
+
+
 class Agent:
     def __init__(self, timeout=10):
         self.sock = socket.socket(socket.AF_UNIX)
