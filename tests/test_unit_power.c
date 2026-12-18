@@ -10,6 +10,8 @@ static unsigned calls;
 static uint32_t budget;
 static pthread_barrier_t entered;
 
+static korsak_sanitize_result last_resume;
+
 static bool refuse(void* user, uint32_t ms) {
   (void)user;
   calls++;
@@ -18,8 +20,30 @@ static bool refuse(void* user, uint32_t ms) {
 }
 static void resumed(void* user, korsak_sanitize_result result) {
   (void)user;
-  (void)result;
+  last_resume = result;
 }
+static bool accept_retry(void* user, uint32_t ms) {
+  (void)ms;
+  unsigned* attempts = user;
+  return ++*attempts > 1;
+}
+
+static void test_uncertain_retry(void) {
+  unsigned attempts = 0;
+  korsak_config cfg = {
+      .on_quiesce = accept_retry, .on_resume = resumed, .user = &attempts};
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  korsak_power_prepare(0, 0, true);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+  TEST_ASSERT(korsak_power_resume());
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  TEST_ASSERT(last_resume == KORSAK_SANITIZE_UNKNOWN);
+  korsak_power_prepare(0, 0, false);
+  TEST_ASSERT(korsak_power_resume());
+  TEST_ASSERT(last_resume == KORSAK_SANITIZE_OK);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 static _Thread_local bool forking;
 static void pause_fork(void) {
   if (forking) {
@@ -72,6 +96,7 @@ static void test_fork_lifecycle(void) {
   pthread_barrier_destroy(&entered);
 }
 int main(void) {
+  test_run("uncertain_retry", test_uncertain_retry);
   test_run("fork_lifecycle", test_fork_lifecycle);
   return 0;
 }

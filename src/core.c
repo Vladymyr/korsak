@@ -319,6 +319,8 @@ void korsak_power_report(void) {
 
 /* Caller holds g_mu. The event remains serialized while it is unlocked. */
 static bool quiesce(uint32_t budget) {
+  bool uncertain =
+      g_state == TRANSITION && g_last_result == KORSAK_SANITIZE_UNKNOWN;
   g_event_busy = true;
   g_state = TRANSITION;
   korsak_config config = g_config;
@@ -339,7 +341,7 @@ static bool quiesce(uint32_t budget) {
     }
     g_wiped = true;
   }
-  g_last_result = result;
+  if (!uncertain) g_last_result = result;
   g_event_busy = false;
   korsak_cond_broadcast(&g_event_done);
   return quiesced;
