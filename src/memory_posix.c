@@ -37,10 +37,8 @@ korsak_status korsak_mem_map(size_t size, struct korsak_block* block) {
     return KORSAK_ERR_NODUMP;
   }
 #ifdef MADV_WIPEONFORK
-  /* Defense in depth (Linux >= 4.14): a fork() child sees zero-filled pages
-   * instead of a copy of the secrets. Not an advertised capability, so a
-   * failure on older kernels is not an error. */
-  (void)madvise(block->base, block->map_len, MADV_WIPEONFORK);
+  block->wipe_on_fork =
+      madvise(block->base, block->map_len, MADV_WIPEONFORK) == 0;
 #endif
   if (mlock(block->base, block->map_len) != 0) {
     return KORSAK_ERR_LOCK;

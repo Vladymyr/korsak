@@ -44,6 +44,7 @@ endfunction()
 korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak_static)
 korsak_add_unit_test(test_unit_shared    test_unit_lifecycle.c korsak_shared)
 korsak_add_unit_test(test_unit_memory    test_unit_memory.c    korsak_static)
+target_link_options(test_unit_memory PRIVATE LINKER:--wrap=madvise)
 korsak_add_unit_test(test_unit_zeroize   test_unit_zeroize.c   korsak_static)
 
 # Keep the observer opaque to the library optimizer even under -O3 -flto.

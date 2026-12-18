@@ -7,6 +7,9 @@ struct korsak_block {
   void* base;
   size_t map_len;
   struct korsak_block* next;
+#ifndef _WIN32
+  bool wipe_on_fork;
+#endif
 };
 
 korsak_status korsak_mem_map(size_t size, struct korsak_block* block);

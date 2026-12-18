@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #ifndef _WIN32
+#include <sys/mman.h>
 #include <unistd.h>
 #endif
 
@@ -98,6 +99,18 @@ static void fork_child(void) {
   }
   if (g_inhibitor_fd >= 0) {
     close(g_inhibitor_fd);
+  }
+  /* The child inherits private anonymous mappings without their locks.
+   * Discard inherited pages without copying them when Linux permits it. */
+  for (const struct korsak_block* block = g_blocks; block;
+       block = block->next) {
+    if (!block->wipe_on_fork &&
+        madvise(block->base, block->map_len, MADV_DONTNEED) != 0) {
+      volatile unsigned char* bytes = block->base;
+      for (size_t i = 0; i < block->map_len; ++i) {
+        bytes[i] = 0;
+      }
+    }
   }
   /* Child entry points check the flag before touching inherited locks. */
   atomic_store_explicit(&g_forked, true, memory_order_relaxed);
