@@ -46,9 +46,11 @@ until you independently confirm it is safe to restore secrets.
 
 Korsak imports `PowrProf.dll` implicitly. On Windows systems where it is
 absent from KnownDLLs, an attacker who can write to the executable directory
-can plant a DLL there. Install in a protected directory or link the importing
-module with [`/DEPENDENTLOADFLAG:0x800`](https://learn.microsoft.com/en-us/cpp/build/reference/dependentloadflag)
-(`LOAD_LIBRARY_SEARCH_SYSTEM32`) if all its imports support that restriction.
+can plant a DLL there. Install the program in a directory users cannot write
+to. MSVC `link.exe` and `lld-link` also support
+[`/DEPENDENTLOADFLAG:0x800`](https://learn.microsoft.com/en-us/cpp/build/reference/dependentloadflag)
+(`LOAD_LIBRARY_SEARCH_SYSTEM32`) if all imports of the linked module
+support that restriction. MinGW's GNU ld has no equivalent.
 
 On Windows, PowrProf events carry no wake identifier. If a resume event from one
 wake arrives after the next suspend notice, it can reopen allocation and let
