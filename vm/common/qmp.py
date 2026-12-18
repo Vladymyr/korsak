@@ -201,6 +201,7 @@ def cmd_scan_file(args):
         sys.exit(2)
     chunk_size = args.chunk_mb * 1024 * 1024
     overlap = len(needle) - 1
+    next_start = 0
     count = 0
     first_offsets = []
     offset = 0
@@ -213,7 +214,7 @@ def cmd_scan_file(args):
                 break
             buf = tail + chunk
             base_off = offset - len(tail)
-            start = 0
+            start = max(0, next_start - base_off)
             while True:
                 idx = buf.find(needle, start)
                 if idx == -1:
@@ -224,6 +225,7 @@ def cmd_scan_file(args):
                     if len(first_offsets) < 5:
                         first_offsets.append(base_off + idx)
                 start = idx + len(needle)
+                next_start = base_off + start
             offset += len(chunk)
             tail = buf[-overlap:] if overlap > 0 else b""
 

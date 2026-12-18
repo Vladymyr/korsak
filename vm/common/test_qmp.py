@@ -1,8 +1,18 @@
 import socket
+import io
 import unittest
 from unittest.mock import Mock, call, patch
 
-from qmp import QMPClient
+from qmp import QMPClient, cmd_scan_file
+
+
+class ScanTests(unittest.TestCase):
+    def test_self_overlap_at_boundary(self):
+        data = b"x" * (1024 * 1024 - 3) + b"aaaaa"
+        args = Mock(file="unused", pattern="aaa", chunk_mb=1, json=False)
+        with patch("builtins.open", return_value=io.BytesIO(data)), patch("builtins.print") as output:
+            cmd_scan_file(args)
+        output.assert_called_once_with(1)
 
 
 class WaitEventTests(unittest.TestCase):
