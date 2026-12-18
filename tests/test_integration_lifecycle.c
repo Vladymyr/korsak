@@ -37,6 +37,7 @@ __attribute__((used)) int __wrap_close(int fd) {
     struct stat st;
     if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode) &&
         (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY) {
+      TEST_ASSERT(fcntl(fd, F_GETFD) & FD_CLOEXEC);
       TEST_ASSERT_MSG(test_is_all_zero(wipe_before_close, wipe_len),
                       "inhibitor closed before managed memory was wiped");
       wipe_before_close = NULL;
@@ -469,7 +470,7 @@ static void test_quiesce_refusal(void) {
   pthread_mutex_lock(&st.mu);
   TEST_ASSERT_EQ_U32((uint32_t)st.last_resume_result,
                      (uint32_t)KORSAK_SANITIZE_FAILED);
-  TEST_ASSERT(st.resume_inhibitor_count >= 1);
+  TEST_ASSERT(st.resume_inhibitor_count == 1);
   pthread_mutex_unlock(&st.mu);
 
   TEST_ASSERT_EQ_U32((uint32_t)korsak_last_sanitize(),
@@ -535,7 +536,7 @@ static void test_duplicate_true_and_unmatched_false(void) {
   TEST_ASSERT_EQ_U32((uint32_t)st.quiesce_calls, 0u);
   TEST_ASSERT_EQ_U32((uint32_t)st.last_resume_result,
                      (uint32_t)KORSAK_SANITIZE_UNKNOWN);
-  TEST_ASSERT(st.resume_inhibitor_count >= 1);
+  TEST_ASSERT(st.resume_inhibitor_count == 1);
   pthread_mutex_unlock(&st.mu);
   TEST_ASSERT_EQ_U32((uint32_t)korsak_last_sanitize(),
                      (uint32_t)KORSAK_SANITIZE_UNKNOWN);
@@ -601,7 +602,7 @@ static void test_cancelled_transition(void) {
   pthread_mutex_lock(&st.mu);
   TEST_ASSERT_EQ_U32((uint32_t)st.last_resume_result,
                      (uint32_t)KORSAK_SANITIZE_OK);
-  TEST_ASSERT(st.resume_inhibitor_count >= 1);
+  TEST_ASSERT(st.resume_inhibitor_count == 1);
   pthread_mutex_unlock(&st.mu);
 
   /* Per D2, since on_quiesce returned true, memory MUST be zeroed. */
