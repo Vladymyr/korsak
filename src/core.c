@@ -97,7 +97,9 @@ static void fork_child(void) {
   for (const struct korsak_block* block = g_blocks; block;
        block = block->next) {
     if (!block->wipe_on_fork &&
-        madvise(block->base, block->map_len, MADV_DONTNEED) != 0) {
+        madvise(block->base, block->map_len, MADV_DONTNEED) != 0 &&
+        mmap(block->base, block->map_len, PROT_READ | PROT_WRITE,
+             MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) {
       volatile unsigned char* bytes = block->base;
       for (size_t i = 0; i < block->map_len; ++i) {
         bytes[i] = 0;

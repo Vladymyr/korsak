@@ -391,7 +391,16 @@ enum injection { NORMAL, DENY_DUMP, SUSPEND, RESTART };
 static enum injection action;
 static void* rejected;
 static bool reject_wipe;
-static bool reject_discard;
+static bool reject_discard, reject_remap, remapped;
+void* __real_mmap(void*, size_t, int, int, int, off_t);
+__attribute__((used)) void* __wrap_mmap(void* base, size_t len, int prot,
+                                        int flags, int fd, off_t offset) {
+  if (flags & MAP_FIXED) {
+    remapped = true;
+    if (reject_remap) return MAP_FAILED;
+  }
+  return __real_mmap(base, len, prot, flags, fd, offset);
+}
 
 int __real_madvise(void*, size_t, int);
 __attribute__((used)) int __wrap_madvise(void* addr, size_t len, int advice) {
@@ -438,6 +447,7 @@ static void check_fork_child(void) {
   pid_t pid = fork();
   TEST_ASSERT(pid >= 0);
   if (pid == 0) {
+    if (reject_discard && !remapped) _exit(38);
     if (korsak_init(NULL) != KORSAK_ERR_STATE ||
         korsak_last_sanitize() != KORSAK_SANITIZE_NONE ||
         korsak_notify(KORSAK_EVENT_SUSPEND, 0) != KORSAK_ERR_STATE)
@@ -488,6 +498,9 @@ static void test_fork_child_returns_err_state(void) {
   check_fork_child();
   reject_discard = true;
   check_fork_child();
+  reject_remap = true;
+  check_fork_child();
+  reject_remap = false;
   reject_discard = false;
   reject_wipe = false;
 }
