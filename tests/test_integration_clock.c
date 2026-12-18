@@ -123,7 +123,6 @@ static korsak_config config(void) {
 }
 
 static atomic_bool fail_state;
-static atomic_int stop_mock;
 
 int __real_sd_bus_get_property_trivial(sd_bus*, const char*, const char*,
                                        const char*, const char*, sd_bus_error*,
@@ -134,10 +133,6 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     void* value) {
   if (strcmp(member, "PreparingForSleep") == 0 &&
       atomic_exchange(&fail_state, false)) {
-    int pid = atomic_exchange(&stop_mock, 0);
-    if (pid > 1) {
-      TEST_ASSERT(kill(pid, SIGTERM) == 0);
-    }
     return -ETIMEDOUT;
   }
   return __real_sd_bus_get_property_trivial(bus, destination, path, interface,
@@ -162,9 +157,14 @@ static sd_bus* failed_wake(int mock_pid) {
   korsak_config cfg = config();
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
   TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 2000));
-  atomic_store(&stop_mock, mock_pid);
   atomic_store(&fail_state, true);
-  TEST_ASSERT_EQ_U32(cycle(bus, 1), KORSAK_SANITIZE_UNKNOWN);
+  korsak_sanitize_result result = cycle(bus, 1);
+  /* Stop the mock only after it has replied to the emit calls, and before the
+   * 1 s retry, so the retry finds no owner. */
+  if (mock_pid > 1) {
+    TEST_ASSERT(kill(mock_pid, SIGTERM) == 0);
+  }
+  TEST_ASSERT_EQ_U32(result, KORSAK_SANITIZE_UNKNOWN);
   /* Resume must precede reconnection, even if the next read succeeds. */
   pthread_mutex_lock(&g_cb.mu);
   TEST_ASSERT(!(g_cb.resume_caps & KORSAK_CAP_POWER_EVENTS));
