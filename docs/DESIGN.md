@@ -71,8 +71,12 @@ Korsak retains ownership for another release attempt at shutdown.
 ## Power backends
 
 Linux uses sd-bus on the system bus. The event thread checks `PreparingForSleep`
-before and after taking the inhibitor so a transition already in progress keeps
-allocation closed. It reads `InhibitDelayMaxUSec` and calls
+before taking the inhibitor and again afterward. If the first read shows sleep
+preparation, it skips the inhibitor. A failed read at startup prevents backend
+activation. Init fails if either power capability is required. Otherwise the
+thread retries.
+
+To acquire the inhibitor, the thread reads `InhibitDelayMaxUSec` and calls
 `Inhibit("sleep", "korsak", "Zeroizing sensitive memory", "delay")`, duplicating the
 returned fd with `F_DUPFD_CLOEXEC`. `PrepareForSleep(true)` releases the inhibitor
 after the wipe attempt, or immediately if an application hold already covers it.
@@ -81,11 +85,14 @@ The event thread owns all sd-bus objects. It blocks in `ppoll` on the bus fd and
 a shutdown eventfd. When the login1 owner changes, it drops the old inhibitor
 and connects to the new owner if present. A bus disconnect clears both power
 capabilities, and loss during a transition ends the OS hold with `UNKNOWN`.
-While the bus is missing, at init or after a disconnect, the thread reruns
-startup after 1 s, doubling to 60 s and resetting on success. Shutdown
-interrupts the wait. If logind is already preparing for sleep at reconnect, the
-new inhibitor cannot delay it: Korsak takes the OS hold and quiesces with a zero
-budget, and the matching wake resumes.
+On `PrepareForSleep(false)`, the thread rechecks `PreparingForSleep` and keeps
+the OS hold if the next sleep is already in preparation. A failed wake read
+counts as backend loss and ends the OS hold with `UNKNOWN`.
+
+After a disconnect or failed activation or wake check, the thread retries
+after 1 s, doubling to 60 s and resetting on success. Shutdown interrupts the
+wait. If sleep preparation is underway at reconnect, Korsak takes the OS hold
+and quiesces with a zero budget.
 
 Windows registers a PowrProf callback with `PowerRegisterSuspendResumeNotification`.
 It wipes inside `PBT_APMSUSPEND` with an estimated 2 s budget. It handles
