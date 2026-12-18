@@ -75,7 +75,8 @@ Each subsequent method call has its own 2 s timeout. The event thread checks `Pr
 before taking the inhibitor. If the read shows sleep preparation, it skips the
 inhibitor. Otherwise it checks again after taking it. A failed read at startup
 prevents backend activation. Init fails if either power capability is required.
-Otherwise the thread retries.
+Otherwise the thread retries. Before activation, the final property snapshot
+supersedes queued sleep signals. A queued owner change invalidates that snapshot.
 
 To acquire the inhibitor, the thread reads `InhibitDelayMaxUSec` and calls
 `Inhibit("sleep", "korsak", "Zeroizing sensitive memory", "delay")`, duplicating the

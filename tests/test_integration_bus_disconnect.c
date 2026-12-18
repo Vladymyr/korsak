@@ -11,6 +11,8 @@
 #include <stdatomic.h>
 
 static bool stale_owner;
+static atomic_bool queue_cycle;
+
 int __real_sd_bus_add_match_async(sd_bus*, sd_bus_slot**, const char*,
                                   sd_bus_message_handler_t,
                                   sd_bus_message_handler_t, void*);
@@ -46,6 +48,12 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
   if (stale_owner && !strcmp(member, "GetNameOwner"))
     return sd_bus_error_set_const(error, SD_BUS_ERROR_NAME_HAS_NO_OWNER,
                                   "Gone");
+  if (!strcmp(member, "Inhibit") && atomic_exchange(&queue_cycle, false)) {
+    sd_bus* control = dbus_test_open_system();
+    TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, true) == 0);
+    TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, false) == 0);
+    sd_bus_unref(control);
+  }
   if (strcmp(member, "GetNameOwner") == 0 &&
       atomic_exchange(&fail_lookup, false)) {
     atomic_store(&failed_at, test_now_ns());
@@ -177,18 +185,12 @@ static void test_bus_disconnect_mid_cycle(void) {
   wait_for_caps(&s, 1, initial_caps & ~cfg.required_caps);
 
   sd_bus_unref(bus);
+  atomic_store(&queue_cycle, true);
   atomic_store(&fail_lookup, true);
   TEST_ASSERT(kill(harness_pid, SIGUSR2) == 0);
   wait_for_caps(&s, 2, initial_caps);
   TEST_ASSERT(test_now_ns() - atomic_load(&failed_at) >= 1900000000ULL);
   TEST_ASSERT(!atomic_load(&fail_lookup));
-  TEST_ASSERT_EQ_U32(korsak_capabilities(), initial_caps);
-
-  bus = dbus_test_open_system();
-  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
-  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, true) == 0);
-  TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 5000u));
-  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) == 0);
 
   pthread_mutex_lock(&s.mu);
   dl = test_deadline_monotonic(5000u);
@@ -202,6 +204,9 @@ static void test_bus_disconnect_mid_cycle(void) {
   TEST_ASSERT_EQ_U32((uint32_t)korsak_last_sanitize(),
                      (uint32_t)KORSAK_SANITIZE_OK);
 
+  TEST_ASSERT_EQ_U32(korsak_capabilities(), initial_caps);
+  bus = dbus_test_open_system();
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
   TEST_ASSERT_STATUS(korsak_free(buf), KORSAK_OK);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
   TEST_ASSERT(s.caps_calls == 2);

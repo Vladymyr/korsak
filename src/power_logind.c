@@ -196,7 +196,7 @@ static bool drive_setup(struct logind* logind, uint64_t limit,
   }
 }
 
-static bool start_monitor(struct logind* logind) {
+static bool start_monitor(struct logind* logind, bool startup) {
   uint64_t now;
   if (!korsak_clock_usec(false, &now)) return false;
   uint64_t limit = now + 2000000;
@@ -218,7 +218,20 @@ static bool start_monitor(struct logind* logind) {
       korsak_power_stopping()) {
     return false;
   }
-  return monitor_owner(logind, false);
+  logind->pending = NO_EVENT;
+  if (!monitor_owner(logind, false)) return false;
+  if (!startup || !logind->owner[0]) return true;
+  /* The property snapshot supersedes signals queued before its reply.
+   * A changed owner invalidates the snapshot and the inhibitor together. */
+  uint64_t queued;
+  if (sd_bus_get_n_queued_read(logind->bus, &queued) < 0) return false;
+  for (uint64_t i = 0; i < queued; i++) {
+    if (korsak_power_stopping() || sd_bus_process(logind->bus, NULL) <= 0 ||
+        logind->pending == OWNER_CHANGED)
+      return false;
+    logind->pending = NO_EVENT;
+  }
+  return true;
 }
 
 static void stop_monitor(struct logind* logind) {
@@ -319,7 +332,7 @@ static void* power_main(void* arg) {
   (void)arg;
   const int wakeup_fd = g_wakeup_fd;
   struct logind logind = {0};
-  if (!start_monitor(&logind)) {
+  if (!start_monitor(&logind, true)) {
     stop_monitor(&logind);
   }
 
@@ -332,7 +345,7 @@ static void* power_main(void* arg) {
           break;
         }
         korsak_power_set_updating(true);
-        if (start_monitor(&logind)) {
+        if (start_monitor(&logind, false)) {
           retry_sec = 1;
         } else {
           stop_monitor(&logind);

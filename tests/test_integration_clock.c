@@ -123,6 +123,7 @@ static korsak_config config(void) {
 }
 
 static atomic_bool fail_state;
+static atomic_bool queue_sleep;
 static atomic_bool fail_delay;
 static atomic_bool change_after_inhibit;
 
@@ -135,6 +136,12 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     void* value) {
   if (!strcmp(member, "InhibitDelayMaxUSec")) {
     if (atomic_exchange(&fail_delay, false)) return -ETIMEDOUT;
+    if (atomic_exchange(&queue_sleep, false)) {
+      sd_bus* control = dbus_test_open_system();
+      TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, true) == 0);
+      TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, false) == 0);
+      sd_bus_unref(control);
+    }
     if (atomic_exchange(&change_after_inhibit, false))
       atomic_store(&fail_state, true);
   }
@@ -377,6 +384,14 @@ static void test_startup_snapshot(void) {
   atomic_store(&change_after_inhibit, true);
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
   TEST_ASSERT(!atomic_load(&fail_state));
+  atomic_store(&queue_sleep, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  sd_bus* bus = dbus_test_open_system();
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) == 0);
+  TEST_ASSERT(wait_resumes(1));
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(g_cb.quiesce_calls == 0 && g_cb.resume_calls == 1);
+  sd_bus_unref(bus);
 }
 
 int main(void) {
