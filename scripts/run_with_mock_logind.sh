@@ -131,24 +131,27 @@ export KORSAK_TEST_MOCK_PID="$MOCK_PID"
 export KORSAK_TEST_DBUS_PID="$DBUS_PID"
 export KORSAK_TEST_HARNESS_PID="$$"
 
-restart_requested=false
+# The traps only record a request. Restarting inside a trap can block: the
+# trap may interrupt a wait that has already reaped the process it then waits
+# for.
+mock_restart_requested=false
+bus_restart_requested=false
+trap 'mock_restart_requested=true' USR1
+trap 'bus_restart_requested=true' USR2
+
 restart_mock() {
-    restart_requested=true
     # The test observed the name disappear. Reap the old mock and own the new
     # one directly so every failure path goes through the same cleanup.
     wait "$MOCK_PID" 2>/dev/null || true
     start_mock -p '{"PreparingForSleep":true}'
 }
-trap restart_mock USR1
 restart_bus() {
-    restart_requested=true
     wait "$DBUS_PID" 2>/dev/null || true
     kill -TERM "$MOCK_PID" 2>/dev/null || true
     wait "$MOCK_PID" 2>/dev/null || true
     start_bus
     start_mock
 }
-trap restart_bus USR2
 
 if [ -n "${KORSAK_MOCK_COMMAND_TIMEOUT:-}" ]; then
     timeout --foreground --kill-after=1s "$KORSAK_MOCK_COMMAND_TIMEOUT" "$@" <&0 &
@@ -157,11 +160,19 @@ else
 fi
 COMMAND_PID=$!
 
-while true; do
-    rc=0
-    wait "$COMMAND_PID" || rc=$?
-    if ! "$restart_requested"; then
-        exit "$rc"
+# Poll instead of waiting on the command, so a request that arrives between
+# the checks below is still handled within one interval.
+while kill -0 "$COMMAND_PID" 2>/dev/null; do
+    if "$bus_restart_requested"; then
+        bus_restart_requested=false
+        restart_bus
     fi
-    restart_requested=false
+    if "$mock_restart_requested"; then
+        mock_restart_requested=false
+        restart_mock
+    fi
+    sleep 0.02
 done
+rc=0
+wait "$COMMAND_PID" || rc=$?
+exit "$rc"
