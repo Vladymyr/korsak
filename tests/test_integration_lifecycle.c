@@ -662,6 +662,16 @@ static void test_spoofed_signal_ignored(void) {
   sd_bus_error_free(&err);
   TEST_ASSERT_MSG(korsak_peer[0] != '\0',
                   "expected to find Korsak's unique bus name on private bus");
+  /* Claim login1 before sending the directed sleep signals. */
+  sd_bus_message* change = NULL;
+  TEST_ASSERT(sd_bus_message_new_signal(
+                  spoofer, &change, "/org/freedesktop/DBus",
+                  "org.freedesktop.DBus", "NameOwnerChanged") >= 0);
+  TEST_ASSERT(sd_bus_message_set_destination(change, korsak_peer) >= 0);
+  TEST_ASSERT(sd_bus_message_append(change, "sss", "org.freedesktop.login1",
+                                    login1_owner, spoofer_name) >= 0);
+  TEST_ASSERT(sd_bus_send(spoofer, change, NULL) >= 0);
+  sd_bus_message_unref(change);
   TEST_ASSERT(dbus_test_send_spoofed_prepare_for_sleep(spoofer, korsak_peer,
                                                        true) == 0);
   TEST_ASSERT(dbus_test_send_spoofed_prepare_for_sleep(spoofer, korsak_peer,
