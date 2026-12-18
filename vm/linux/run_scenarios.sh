@@ -70,12 +70,12 @@ start_probe() {
     local unit="$1"
     shift
     stop_probe "$unit"
-    vm_ssh "sudo systemd-run --unit='$unit' --property=LimitMEMLOCK=infinity /usr/local/bin/korsak_vmprobe $*" >/dev/null
-    PROBE_INV_ID=$(get_invocation_id "$unit")
+    vm_ssh "sudo systemd-run --unit='$unit' --property=LimitMEMLOCK=infinity /usr/local/bin/korsak_vmprobe $*" >/dev/null || return 1
+    PROBE_INV_ID=$(get_invocation_id "$unit") || return 1
     # Wait up to 15s for EVENT=SENTINELS
     local deadline=$(( $(date +%s) + 15 ))
     while (( $(date +%s) < deadline )); do
-        if vm_ssh "sudo journalctl _SYSTEMD_INVOCATION_ID='$PROBE_INV_ID' -o cat --no-pager" 2>/dev/null | grep -q 'EVENT=SENTINELS'; then
+        if vm_ssh "sudo journalctl _SYSTEMD_INVOCATION_ID='$PROBE_INV_ID' -o cat --no-pager" 2>/dev/null | grep 'EVENT=SENTINELS' >/dev/null; then
             return 0
         fi
         sleep 0.25
@@ -108,7 +108,12 @@ extract_field() {
     local log="$1"
     local event="$2"
     local key="$3"
-    grep "EVENT=${event}" "$log" | tail -n 1 | sed -n "s/.*[[:space:]]${key}=\([^ ]*\).*/\1/p"
+    awk -v event="EVENT=$event" -v key="$key=" '
+        $2 == event {
+            value = ""
+            for (i=3; i<=NF; i++) if (index($i,key)==1) value=substr($i,length(key)+1)
+        }
+        END { print value }' "$log"
 }
 
 extract_sentinels() {
@@ -117,6 +122,7 @@ extract_sentinels() {
     SECRET_HEX=$(extract_field "$log" "SENTINELS" "secret_hex")
     CONTROL_PREFIX=$(extract_field "$log" "SENTINELS" "control_prefix")
     CONTROL_HEX=$(extract_field "$log" "SENTINELS" "control_hex")
+    [[ -n "$SECRET_PREFIX" && -n "$SECRET_HEX" && -n "$CONTROL_PREFIX" && -n "$CONTROL_HEX" ]] || return 1
     SECRET_SENTINEL="${SECRET_PREFIX}${SECRET_HEX}"
     CONTROL_SENTINEL="${CONTROL_PREFIX}${CONTROL_HEX}"
 }
@@ -127,7 +133,7 @@ wait_probe_pattern() {
     local timeout="${3:-25}"
     local deadline=$(( $(date +%s) + timeout ))
     while (( $(date +%s) < deadline )); do
-        if vm_ssh "sudo journalctl _SYSTEMD_INVOCATION_ID='$PROBE_INV_ID' -o cat --no-pager" 2>/dev/null | grep -Eq "$pattern"; then
+        if vm_ssh "sudo journalctl _SYSTEMD_INVOCATION_ID='$PROBE_INV_ID' -o cat --no-pager" 2>/dev/null | grep -E "$pattern" >/dev/null; then
             return 0
         fi
         sleep 0.3
