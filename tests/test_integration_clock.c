@@ -22,6 +22,7 @@
 
 static _Atomic int64_t boot_shift_usec;
 static atomic_bool boot_clock_fails;
+static _Thread_local unsigned preempt_sample;
 
 int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
 __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
@@ -31,6 +32,10 @@ __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
     return -1;
   }
   int status = __real_clock_gettime(clock_id, time);
+  if (preempt_sample) {
+    if (preempt_sample == 1 && clock_id == CLOCK_MONOTONIC) time->tv_sec--;
+    preempt_sample++;
+  }
   if (status == 0 && clock_id == CLOCK_BOOTTIME) {
     int64_t shift = atomic_load(&boot_shift_usec);
     int64_t nsec = (int64_t)time->tv_nsec + (shift % 1000000) * 1000;
@@ -394,10 +399,28 @@ static void test_startup_snapshot(void) {
   sd_bus_unref(bus);
 }
 
+static void test_detection_threshold(void) {
+  cb_reset();
+  korsak_config cfg = config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  for (int i = 0; i < 2; i++) {
+    simulate_suspend_usec(i ? 100000 : 20000);
+    preempt_sample = 1;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+    TEST_ASSERT(preempt_sample >= 7);
+    preempt_sample = 0;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+    TEST_ASSERT(g_cb.last_result ==
+                (i ? KORSAK_SANITIZE_FAILED : KORSAK_SANITIZE_OK));
+  }
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 int main(void) {
   TEST_ASSERT(pthread_mutex_init(&g_cb.mu, NULL) == 0);
   test_cond_init_monotonic(&g_cb.cv);
   test_run("startup_snapshot", test_startup_snapshot);
+  test_run("detection_threshold", test_detection_threshold);
   test_run("unknown_sleep_state", test_unknown_sleep_state);
   test_run("suspend_while_prepare_queued", test_suspend_while_prepare_queued);
   test_run("unobserved_suspend_reported_lazily",
