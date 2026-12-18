@@ -123,6 +123,8 @@ static korsak_config config(void) {
 }
 
 static atomic_bool fail_state;
+static atomic_bool fail_delay;
+static atomic_bool change_after_inhibit;
 
 int __real_sd_bus_get_property_trivial(sd_bus*, const char*, const char*,
                                        const char*, const char*, sd_bus_error*,
@@ -131,6 +133,11 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     sd_bus* bus, const char* destination, const char* path,
     const char* interface, const char* member, sd_bus_error* error, char type,
     void* value) {
+  if (!strcmp(member, "InhibitDelayMaxUSec")) {
+    if (atomic_exchange(&fail_delay, false)) return -ETIMEDOUT;
+    if (atomic_exchange(&change_after_inhibit, false))
+      atomic_store(&fail_state, true);
+  }
   if (strcmp(member, "PreparingForSleep") == 0 &&
       atomic_exchange(&fail_state, false)) {
     return -ETIMEDOUT;
@@ -143,10 +150,10 @@ static void test_unknown_sleep_state(void) {
   sd_bus* bus = dbus_test_open_system();
   TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, true) >= 0);
   korsak_config cfg = config();
-  cfg.required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY;
+  cfg.required_caps = KORSAK_CAP_POWER_EVENTS;
   atomic_store(&fail_state, true);
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
-  atomic_store(&fail_state, false);
+  TEST_ASSERT(!atomic_load(&fail_state));
   TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, false) >= 0);
   sd_bus_unref(bus);
 }
@@ -347,6 +354,7 @@ static void test_denied_inhibitor_zero_budget(void) {
   TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_POWER_EVENTS) != 0);
   void* p = NULL;
   TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_OK);
+  test_fill_pattern(p, 64, 3);
 
   TEST_ASSERT_EQ_U32(cycle(bus, 1), KORSAK_SANITIZE_OK);
   pthread_mutex_lock(&g_cb.mu);
@@ -360,9 +368,21 @@ static void test_denied_inhibitor_zero_budget(void) {
   sd_bus_unref(bus);
 }
 
+static void test_startup_snapshot(void) {
+  cb_reset();
+  korsak_config cfg = config();
+  cfg.required_caps = KORSAK_CAP_POWER_EVENTS;
+  atomic_store(&fail_delay, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
+  atomic_store(&change_after_inhibit, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
+  TEST_ASSERT(!atomic_load(&fail_state));
+}
+
 int main(void) {
   TEST_ASSERT(pthread_mutex_init(&g_cb.mu, NULL) == 0);
   test_cond_init_monotonic(&g_cb.cv);
+  test_run("startup_snapshot", test_startup_snapshot);
   test_run("unknown_sleep_state", test_unknown_sleep_state);
   test_run("suspend_while_prepare_queued", test_suspend_while_prepare_queued);
   test_run("unobserved_suspend_reported_lazily",

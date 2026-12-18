@@ -109,20 +109,27 @@ static void acquire_inhibitor(struct logind* logind) {
   logind->inhibited = fd >= 0;
 }
 
-static void connect_owner(struct logind* logind) {
+static bool connect_owner(struct logind* logind) {
   logind->delay_usec = 5000000;
   if (logind->owner[0] == '\0') {
-    return;
+    return false;
   }
   uint64_t delay;
-  if (sd_bus_get_property_trivial(logind->bus, logind->owner, LOGIN_PATH,
-                                  LOGIN_MANAGER, "InhibitDelayMaxUSec", NULL,
-                                  't', &delay) >= 0) {
+  int rc = sd_bus_get_property_trivial(logind->bus, logind->owner, LOGIN_PATH,
+                                       LOGIN_MANAGER, "InhibitDelayMaxUSec",
+                                       NULL, 't', &delay);
+  if (rc >= 0) {
     logind->delay_usec = delay;
+  } else if (rc == -ETIMEDOUT || rc == -ECONNRESET || rc == -ENOTCONN ||
+             rc == -EPIPE || rc == -ECONNABORTED || rc == -ESHUTDOWN ||
+             rc == -ENETDOWN) {
+    return false;
   }
+  if (korsak_power_stopping()) return false;
   acquire_inhibitor(logind);
   /* Also clears a stale bit if the bus closed during the calls above. */
   korsak_power_set_events(sd_bus_is_open(logind->bus) > 0);
+  return !korsak_power_stopping();
 }
 
 static bool read_sleep_state(struct logind* logind, int* preparing) {
@@ -142,8 +149,8 @@ static bool monitor_owner(struct logind* logind, bool wake) {
     return false;
   }
   if (!preparing && !logind->inhibited) {
-    connect_owner(logind);
-    if (!read_sleep_state(logind, &preparing)) {
+    if (korsak_power_stopping() || !connect_owner(logind) ||
+        !read_sleep_state(logind, &preparing)) {
       return false;
     }
   }
@@ -256,7 +263,7 @@ static void dispatch_event(struct logind* logind) {
       korsak_power_set_events(false);
       logind->inhibited = false;
       korsak_power_lost();
-      if (!monitor_owner(logind, false)) {
+      if (korsak_power_stopping() || !monitor_owner(logind, false)) {
         stop_monitor(logind);
       }
       korsak_power_set_updating(false);
