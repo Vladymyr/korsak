@@ -299,11 +299,20 @@ run_s3() {
     echo "=== [S3] Repeated suspend cycles (10x S1 back-to-back) ==="
     enable_logind_debug
     local unit="korsak-probe-s3"
-    start_probe "$unit"
+    if ! start_probe "$unit" --require-all-caps; then
+        record_result "S3" "FAIL" "probe failed to start with required capabilities"
+        stop_probe "$unit"
+        return
+    fi
     fetch_probe_log "$unit" "$RUN_DIR/s3.init.log"
     extract_sentinels "$RUN_DIR/s3.init.log"
     local pid_pre
     pid_pre=$(extract_field "$RUN_DIR/s3.init.log" "READY" "pid")
+    if ! ready_for_sleep "$RUN_DIR/s3.init.log" "$pid_pre"; then
+        record_result "S3" "FAIL" "missing capabilities or delay inhibitor"
+        stop_probe "$unit"
+        return
+    fi
 
     local t0 ok_cycles=0 total_secret=0 min_ctrl=999999999
     t0=$(guest_epoch)
@@ -327,7 +336,9 @@ run_s3() {
         local line
         line=$(vm_ssh "sudo journalctl _SYSTEMD_INVOCATION_ID='$PROBE_INV_ID' -o cat --no-pager" | grep "EVENT=RESUME_ENTER cycle=${c} " | tail -n 1 || true)
         echo "  [S3 cycle $c/10] secret_hits=$sc control_hits=$cc $line"
-        if [[ "$sc" == "0" && "$cc" -gt 0 ]] && echo "$line" | grep -q "result=OK" && echo "$line" | grep -q "all_zero=1"; then
+        if [[ "$sc" == 0 && "$cc" -gt 0 && "$line" == *" result=OK "* &&
+              "$line" == *" all_zero=1 "* && "$line" == *" control_intact=1 "* &&
+              "$line" == *" caps=0xf "* && "$(delay_count "$pid_pre")" == 1 ]]; then
             ok_cycles=$((ok_cycles + 1))
         fi
     done
