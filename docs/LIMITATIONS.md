@@ -59,6 +59,10 @@ subtracting time since signal dispatch and a 50 ms wipe reserve from that
 limit. If the delay property read fails, Korsak assumes 5 s. Time spent
 waiting for dispatch can leave less time than estimated.
 
+If `SIGSTOP` or the cgroup freezer stops the process before sleep, the
+inhibitor can expire before Korsak runs. A short sleep or one invisible to
+the clock check can still yield `KORSAK_SANITIZE_OK`.
+
 Windows documents about 2 s. If sleep
 interrupts quiescence or wiping, secrets may already be exposed. A detected
 overrun reports `KORSAK_SANITIZE_FAILED` even if the buffer is zero after wake.
