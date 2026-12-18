@@ -309,6 +309,7 @@ static void verify_shared_holds(void) {
   CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) ==
         KORSAK_ERR_QUIESCE_REFUSED);
   CHECK(((unsigned char*)block)[0] == 0xa5);
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
   state.accept = true;
   CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
   CHECK(memcmp(block, zero, sizeof(zero)) == 0);
@@ -391,6 +392,13 @@ static void verify_stale_user_resume(void) {
   g_added_sleep_ms += 5000;
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   CHECK(state.resumes == 2);
+  send_event(g_notification, PBT_APMSUSPEND);
+  g_added_sleep_ms += 1500;
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 3);
+  g_added_sleep_ms += 1500;
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 4 && state.result == KORSAK_SANITIZE_UNKNOWN);
   CHECK(korsak_shutdown() == KORSAK_OK);
 }
 
