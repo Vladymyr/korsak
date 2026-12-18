@@ -22,8 +22,7 @@ bus and mock logind. It exercises inhibitor ordering, repeated cycles, clock
 checks, refused and overlapping holds, owner changes, bus loss and shutdown
 during callbacks. Run either group with `ctest -L unit` or `ctest -L integration`
 inside the build directory. The `unit` label includes the
-[session-lock example](../examples/session_lock.c), which must print its
-success line.
+[session-lock example](../examples/session_lock.c), which CTest checks by exit status.
 
 ## Windows
 
@@ -75,6 +74,7 @@ constants and `snake_case` internals) so the public API stays stable.
 | --- | --- |
 | `KORSAK_BUILD_TESTS` | On by default at the top level. Builds the tests and registers them, and the examples, with CTest. |
 | `KORSAK_BUILD_EXAMPLES` | On by default at the top level. Builds `examples/`. Set it and `KORSAK_BUILD_TESTS` to `OFF` for a library-only build. |
+| `KORSAK_BUILD_SHARED`, `KORSAK_BUILD_STATIC` | Both default to on. Enable at least one. Tests that wrap library internals require the static target. |
 | `KORSAK_INSTALL` | Defaults to on only at the top level. Sanitizer builds cannot be installed. |
 | `KORSAK_SANITIZER` | Linux only. Empty by default. Set to `address` for ASan plus UBSan or `thread` for TSan. |
 

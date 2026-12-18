@@ -41,44 +41,47 @@ function(korsak_add_integration_test name src)
 endfunction()
 
 # Unit tests (no system bus)
-korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak_static)
-korsak_add_unit_test(test_unit_shared    test_unit_lifecycle.c korsak_shared)
+if(TARGET korsak_shared)
+    korsak_add_unit_test(test_unit_shared test_unit_lifecycle.c korsak_shared)
+endif()
+if(TARGET korsak_static)
+    korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak_static)
     # A host exporting its own symbols must keep its static Korsak copy private.
     target_link_options(test_unit_lifecycle PRIVATE -rdynamic)
     add_test(NAME test_static_visibility COMMAND "${CMAKE_NM}" -D --defined-only
         $<TARGET_FILE:test_unit_lifecycle>)
     set_tests_properties(test_static_visibility PROPERTIES
         LABELS unit FAIL_REGULAR_EXPRESSION " korsak_")
-target_compile_definitions(test_unit_lifecycle PRIVATE KORSAK_WRAP_WAIT)
-target_link_options(test_unit_lifecycle PRIVATE LINKER:--wrap=pthread_cond_wait)
-korsak_add_unit_test(test_unit_power test_unit_power.c korsak_static)
-korsak_add_unit_test(test_unit_memory    test_unit_memory.c    korsak_static)
-target_link_options(test_unit_memory PRIVATE LINKER:--wrap=madvise LINKER:--wrap=mmap)
-korsak_add_unit_test(test_unit_zeroize   test_unit_zeroize.c   korsak_static)
+    target_compile_definitions(test_unit_lifecycle PRIVATE KORSAK_WRAP_WAIT)
+    target_link_options(test_unit_lifecycle PRIVATE LINKER:--wrap=pthread_cond_wait)
+    korsak_add_unit_test(test_unit_power test_unit_power.c korsak_static)
+    korsak_add_unit_test(test_unit_memory    test_unit_memory.c    korsak_static)
+    target_link_options(test_unit_memory PRIVATE LINKER:--wrap=madvise LINKER:--wrap=mmap)
+    korsak_add_unit_test(test_unit_zeroize   test_unit_zeroize.c   korsak_static)
 
-# Keep the observer opaque to the library optimizer even under -O3 -flto.
-target_compile_options(test_unit_zeroize PRIVATE -fno-lto)
-target_link_options(test_unit_zeroize PRIVATE LINKER:--wrap=munmap)
+    # Keep the observer opaque to the library optimizer even under -O3 -flto.
+    target_compile_options(test_unit_zeroize PRIVATE -fno-lto)
+    target_link_options(test_unit_zeroize PRIVATE LINKER:--wrap=munmap)
 
-# Integration tests (private dbus-daemon + python-dbusmock logind)
-korsak_add_integration_test(test_integration_lifecycle      test_integration_lifecycle.c)
-target_link_options(test_integration_lifecycle PRIVATE
-    LINKER:--wrap=close LINKER:--wrap=eventfd LINKER:--wrap=clock_gettime)
-korsak_add_integration_test(test_integration_owner_restart  test_integration_owner_restart.c)
-add_test(NAME test_integration_owner_awake COMMAND "${PROJECT_SOURCE_DIR}/scripts/run_with_mock_logind.sh" $<TARGET_FILE:test_integration_owner_restart>)
+    # Integration tests (private dbus-daemon + python-dbusmock logind)
+    korsak_add_integration_test(test_integration_lifecycle      test_integration_lifecycle.c)
+    target_link_options(test_integration_lifecycle PRIVATE
+        LINKER:--wrap=close LINKER:--wrap=eventfd LINKER:--wrap=clock_gettime)
+    korsak_add_integration_test(test_integration_owner_restart  test_integration_owner_restart.c)
+    add_test(NAME test_integration_owner_awake COMMAND "${PROJECT_SOURCE_DIR}/scripts/run_with_mock_logind.sh" $<TARGET_FILE:test_integration_owner_restart>)
     set_tests_properties(test_integration_owner_awake PROPERTIES LABELS integration TIMEOUT 55
         ENVIRONMENT "KORSAK_RESTART_AWAKE=1;KORSAK_MOCK_COMMAND_TIMEOUT=25s")
-korsak_add_integration_test(test_integration_mock_killed    test_integration_mock_killed.c)
-korsak_add_integration_test(test_integration_bus_disconnect test_integration_bus_disconnect.c)
-target_link_options(test_integration_bus_disconnect PRIVATE LINKER:--wrap=sd_bus_call_method
+    korsak_add_integration_test(test_integration_mock_killed    test_integration_mock_killed.c)
+    korsak_add_integration_test(test_integration_bus_disconnect test_integration_bus_disconnect.c)
+    target_link_options(test_integration_bus_disconnect PRIVATE LINKER:--wrap=sd_bus_call_method
         LINKER:--wrap=sd_bus_add_match_async LINKER:--wrap=sd_bus_get_property_trivial)
-korsak_add_integration_test(test_integration_clock          test_integration_clock.c)
-target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime
-    LINKER:--wrap=sd_bus_get_property_trivial)
-korsak_add_integration_test(test_integration_notify         test_integration_notify.c)
-target_link_options(test_integration_notify PRIVATE LINKER:--wrap=close LINKER:--wrap=clock_gettime
-    LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)
-
+    korsak_add_integration_test(test_integration_clock          test_integration_clock.c)
+    target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime
+        LINKER:--wrap=sd_bus_get_property_trivial)
+    korsak_add_integration_test(test_integration_notify         test_integration_notify.c)
+    target_link_options(test_integration_notify PRIVATE LINKER:--wrap=close LINKER:--wrap=clock_gettime
+        LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)
+endif()
 if(TARGET korsak_shared)
     find_program(KORSAK_READELF NAMES readelf llvm-readelf)
     if(NOT KORSAK_READELF)

@@ -1,5 +1,4 @@
-# Examples link the static library like an application would. CTest runs each
-# one and checks its exit status, so the code shown to users keeps working.
+# Exercise the same default target that applications link.
 add_executable(korsak_example_session_lock session_lock.c)
 korsak_configure_c_target(korsak_example_session_lock)
 set_target_properties(korsak_example_session_lock PROPERTIES OUTPUT_NAME session_lock)
@@ -14,7 +13,11 @@ if(KORSAK_BUILD_TESTS)
     set_tests_properties(example_session_lock PROPERTIES
         LABELS unit
         TIMEOUT 30)
-    if(NOT WIN32)
+    if(WIN32 AND NOT TARGET korsak_static)
+        set_tests_properties(example_session_lock PROPERTIES
+            WORKING_DIRECTORY "$<TARGET_FILE_DIR:korsak_shared>"
+            ENVIRONMENT "WINEDEBUG=-all;WINEPATH=$<TARGET_FILE_DIR:korsak_shared>")
+    elseif(NOT WIN32)
         # Like the unit tests, run without a system bus.
         set_tests_properties(example_session_lock PROPERTIES
             ENVIRONMENT "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent")

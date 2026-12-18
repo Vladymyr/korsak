@@ -5,6 +5,7 @@ includedir=@korsak_pc_includedir@
 Name: korsak
 Description: Power-state-aware secure memory management
 Version: @PROJECT_VERSION@
+Requires: @korsak_pc_requires@
 Requires.private: @korsak_pc_requires_private@
 Libs: -L${libdir} -lkorsak@korsak_pc_libs_extra@
 Libs.private: @korsak_pc_libs_private@
