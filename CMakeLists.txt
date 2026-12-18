@@ -35,7 +35,12 @@ if(korsak_sanitizers)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         # Clang otherwise leaves sanitizer symbols undefined in shared libraries.
         execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-runtime-dir
-            OUTPUT_VARIABLE korsak_clang_runtime_dir OUTPUT_STRIP_TRAILING_WHITESPACE)
+            OUTPUT_VARIABLE korsak_clang_runtime_dir OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE runtime_status)
+        if(NOT runtime_status EQUAL 0 OR NOT IS_DIRECTORY "${korsak_clang_runtime_dir}")
+            message(FATAL_ERROR "Cannot locate the Clang sanitizer runtime")
+        endif()
+        list(APPEND CMAKE_BUILD_RPATH "${korsak_clang_runtime_dir}")
         target_link_options(korsak_sanitizer_flags INTERFACE -shared-libsan
             "LINKER:-rpath,${korsak_clang_runtime_dir}")
     endif()
