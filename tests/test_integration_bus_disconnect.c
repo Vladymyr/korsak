@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 
 static atomic_bool fail_lookup;
+static _Atomic uint64_t failed_at;
 
 __attribute__((used)) int __wrap_sd_bus_call_method(
     sd_bus* bus, const char* destination, const char* path,
@@ -18,6 +19,7 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
     sd_bus_message** reply, const char* types, ...) {
   if (strcmp(member, "GetNameOwner") == 0 &&
       atomic_exchange(&fail_lookup, false)) {
+    atomic_store(&failed_at, test_now_ns());
     return sd_bus_error_set_const(error, SD_BUS_ERROR_TIMEOUT,
                                   "Lookup timed out");
   }
@@ -69,7 +71,7 @@ static void on_caps_change(void* user, uint32_t caps) {
 
 static void wait_for_caps(struct state* s, int calls, uint32_t caps) {
   pthread_mutex_lock(&s->mu);
-  struct timespec dl = test_deadline_monotonic(5000u);
+  struct timespec dl = test_deadline_monotonic(12000u);
   while (s->caps_calls < calls) {
     TEST_ASSERT(pthread_cond_timedwait(&s->cv, &s->mu, &dl) == 0);
   }
@@ -149,6 +151,7 @@ static void test_bus_disconnect_mid_cycle(void) {
   atomic_store(&fail_lookup, true);
   TEST_ASSERT(kill(harness_pid, SIGUSR2) == 0);
   wait_for_caps(&s, 2, initial_caps);
+  TEST_ASSERT(test_now_ns() - atomic_load(&failed_at) >= 1900000000ULL);
   TEST_ASSERT(!atomic_load(&fail_lookup));
   TEST_ASSERT_EQ_U32(korsak_capabilities(), initial_caps);
 
