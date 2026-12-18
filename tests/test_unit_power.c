@@ -6,9 +6,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static unsigned calls;
+static unsigned reports, calls;
 static uint32_t budget;
-static pthread_barrier_t entered;
+static pthread_barrier_t entered, release;
+static atomic_bool done;
+static bool pause_report;
 
 static korsak_sanitize_result last_resume;
 
@@ -42,6 +44,77 @@ static void test_uncertain_retry(void) {
   TEST_ASSERT(korsak_power_resume());
   TEST_ASSERT(last_resume == KORSAK_SANITIZE_OK);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+static void changed(void* user, uint32_t caps) {
+  (void)user;
+  TEST_ASSERT(caps == korsak_capabilities());
+  reports++;
+  if (pause_report) {
+    pthread_barrier_wait(&entered);
+    pthread_barrier_wait(&release);
+    TEST_ASSERT(!atomic_load(&done));
+    TEST_ASSERT_STATUS(korsak_init(NULL), KORSAK_ERR_STATE);
+    TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_ERR_STATE);
+    void* ptr;
+    TEST_ASSERT_STATUS(korsak_alloc(8, &ptr), KORSAK_OK);
+    TEST_ASSERT_STATUS(korsak_free(ptr), KORSAK_OK);
+  }
+}
+static void* report(void* arg) {
+  (void)arg;
+  korsak_power_report();
+  return NULL;
+}
+static void* stop(void* arg) {
+  (void)arg;
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  atomic_store(&done, true);
+  return NULL;
+}
+static void test_reports(void) {
+  korsak_config cfg = {
+      .on_quiesce = refuse, .on_resume = resumed, .on_caps_change = changed};
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  korsak_power_report();
+  TEST_ASSERT(!reports);
+  korsak_power_set_events(true);
+  korsak_power_report();
+  TEST_ASSERT(reports == 1);
+  korsak_power_prepare(1000000, test_now_ns() / 1000 - 250000, false);
+  TEST_ASSERT(budget <= 700 && budget >= 500);
+  korsak_power_prepare(0, 0, false);
+  TEST_ASSERT(calls == 1);
+  TEST_ASSERT(korsak_power_resume());
+  korsak_power_prepare(100000, test_now_ns() / 1000 - 100000, false);
+  TEST_ASSERT(!budget);
+  TEST_ASSERT(korsak_power_resume());
+  korsak_power_prepare(UINT64_MAX, test_now_ns() / 1000, false);
+  TEST_ASSERT(budget == UINT32_MAX);
+  TEST_ASSERT(korsak_power_resume());
+  TEST_ASSERT(reports == 1);
+  TEST_ASSERT(!pthread_barrier_init(&entered, NULL, 2));
+  TEST_ASSERT(!pthread_barrier_init(&release, NULL, 2));
+  pause_report = true;
+  korsak_power_set_events(false);
+  pthread_t reporter, stopper;
+  TEST_ASSERT(!pthread_create(&reporter, NULL, report, NULL));
+  pthread_barrier_wait(&entered);
+  TEST_ASSERT(!pthread_create(&stopper, NULL, stop, NULL));
+  for (;;) {
+    void* probe;
+    korsak_status rc = korsak_alloc(1, &probe);
+    if (rc == KORSAK_ERR_STATE) break;
+    TEST_ASSERT(rc == KORSAK_OK);
+    (void)korsak_free(probe);
+    test_sleep_ms(1);
+  }
+  pthread_barrier_wait(&release);
+  TEST_ASSERT(!pthread_join(reporter, NULL));
+  TEST_ASSERT(!pthread_join(stopper, NULL));
+  TEST_ASSERT(reports == 2);
+  pthread_barrier_destroy(&entered);
+  pthread_barrier_destroy(&release);
 }
 
 static _Thread_local bool forking;
@@ -98,5 +171,6 @@ static void test_fork_lifecycle(void) {
 int main(void) {
   test_run("uncertain_retry", test_uncertain_retry);
   test_run("fork_lifecycle", test_fork_lifecycle);
+  test_run("power_reports", test_reports);
   return 0;
 }
