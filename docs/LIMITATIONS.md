@@ -42,6 +42,12 @@ If the bus or logind disappears during preparation, Korsak can call
 `on_resume` with `KORSAK_SANITIZE_UNKNOWN` before the system sleeps. Wait
 until you independently confirm it is safe to restore secrets.
 
+Korsak imports `PowrProf.dll` implicitly. On Windows systems where it is
+absent from KnownDLLs, an attacker who can write to the executable directory
+can plant a DLL there. Install in a protected directory or link the importing
+module with [`/DEPENDENTLOADFLAG:0x800`](https://learn.microsoft.com/en-us/cpp/build/reference/dependentloadflag)
+(`LOAD_LIBRARY_SEARCH_SYSTEM32`) if all its imports support that restriction.
+
 On Windows, PowrProf events carry no wake identifier. If a resume event from one
 wake arrives after the next suspend notice, it can reopen allocation and let
 `on_resume` repopulate secrets before that sleep. This ordering has not been
