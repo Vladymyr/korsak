@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <systemd/sd-bus.h>
 #include <unistd.h>
 
@@ -24,6 +25,7 @@ struct logind {
   char owner[256]; /* D-Bus names are limited to 255 bytes. */
   uint64_t delay_usec;
   bool inhibited;
+  unsigned matches;
   enum power_event pending;
 };
 
@@ -157,21 +159,55 @@ static bool monitor_owner(struct logind* logind, bool wake) {
   return true;
 }
 
+static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec,
+                       uint64_t limit);
+
+static int installed(sd_bus_message* msg, void* userdata, sd_bus_error* error) {
+  (void)error;
+  if (sd_bus_message_is_method_error(msg, NULL) > 0) return -EIO;
+  struct logind* logind = userdata;
+  logind->matches++;
+  return 0;
+}
+
+/* Drive authentication, Hello and both match acknowledgements against one
+ * deadline. Synchronous AddMatch can wait through the whole bus handshake. */
+static bool drive_setup(struct logind* logind, uint64_t limit,
+                        unsigned matches) {
+  for (;;) {
+    uint64_t now;
+    if (!korsak_clock_usec(false, &now) || now >= limit ||
+        korsak_power_stopping())
+      return false;
+    int ready = sd_bus_is_ready(logind->bus);
+    if (ready < 0) return false;
+    if (ready && logind->matches == matches) return true;
+    int rc = sd_bus_process(logind->bus, NULL);
+    if (rc < 0 || (!rc && wait_events(logind->bus, g_wakeup_fd, 0, limit) <= 0))
+      return false;
+  }
+}
+
 static bool start_monitor(struct logind* logind) {
+  uint64_t now;
+  if (!korsak_clock_usec(false, &now)) return false;
+  uint64_t limit = now + 2000000;
   if (sd_bus_open_system(&logind->bus) < 0 ||
       sd_bus_set_method_call_timeout(logind->bus, 2000000) < 0 ||
-      sd_bus_add_match(logind->bus, &logind->owner_slot,
-                       "type='signal',sender='" DBUS_NAME "',path='" DBUS_PATH
-                       "',"
-                       "interface='" DBUS_NAME "',member='NameOwnerChanged',"
-                       "arg0='" LOGIN_NAME "'",
-                       owner_changed, logind) < 0 ||
-      sd_bus_add_match(logind->bus, &logind->sleep_slot,
-                       "type='signal',sender='" LOGIN_NAME "',path='" LOGIN_PATH
-                       "',"
-                       "interface='" LOGIN_MANAGER "',member='PrepareForSleep'",
-                       prepare_for_sleep, logind) < 0 ||
-      !resolve_owner(logind)) {
+      !drive_setup(logind, limit, 0) ||
+      sd_bus_add_match_async(
+          logind->bus, &logind->owner_slot,
+          "type='signal',sender='" DBUS_NAME "',path='" DBUS_PATH "',"
+          "interface='" DBUS_NAME "',member='NameOwnerChanged',"
+          "arg0='" LOGIN_NAME "'",
+          owner_changed, installed, logind) < 0 ||
+      sd_bus_add_match_async(
+          logind->bus, &logind->sleep_slot,
+          "type='signal',sender='" LOGIN_NAME "',path='" LOGIN_PATH "',"
+          "interface='" LOGIN_MANAGER "',member='PrepareForSleep'",
+          prepare_for_sleep, installed, logind) < 0 ||
+      !drive_setup(logind, limit, 2) || !resolve_owner(logind) ||
+      korsak_power_stopping()) {
     return false;
   }
   return monitor_owner(logind, false);
@@ -225,7 +261,8 @@ static void dispatch_event(struct logind* logind) {
 }
 
 /* 1: bus or retry ready, 0: shutdown, negative: bus or wait failure. */
-static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec) {
+static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec,
+                       uint64_t limit) {
   struct pollfd fds[] = {{.fd = wakeup_fd, .events = POLLIN}, {.fd = -1}};
   uint64_t deadline;
   if (bus) {
@@ -234,18 +271,19 @@ static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec) {
     if (fd < 0 || events < 0 || sd_bus_get_timeout(bus, &deadline) < 0) {
       return -EIO;
     }
+    if (deadline > limit) deadline = limit;
     fds[1].fd = fd;
     fds[1].events = (short)events;
   } else {
-    if (!korsak_clock_usec(false, &deadline)) {
-      return -errno;
-    }
-    deadline += (uint64_t)retry_sec * 1000000u;
+    deadline = UINT64_MAX;
   }
   for (;;) {
     struct timespec timeout;
     struct timespec* timeout_arg = NULL;
-    if (deadline != UINT64_MAX) {
+    if (!bus) {
+      timeout = (struct timespec){.tv_sec = (time_t)retry_sec};
+      timeout_arg = &timeout;
+    } else if (deadline != UINT64_MAX) {
       uint64_t now;
       if (!korsak_clock_usec(false, &now)) {
         return -errno;
@@ -277,7 +315,7 @@ static void* power_main(void* arg) {
     unsigned retry_sec = 1;
     while (!korsak_power_stopping()) {
       if (!logind.bus) {
-        if (wait_events(NULL, wakeup_fd, retry_sec) <= 0 ||
+        if (wait_events(NULL, wakeup_fd, retry_sec, UINT64_MAX) == 0 ||
             korsak_power_stopping()) {
           break;
         }
@@ -302,7 +340,7 @@ static void* power_main(void* arg) {
         continue;
       }
       if (rc == 0) {
-        rc = wait_events(logind.bus, wakeup_fd, 0);
+        rc = wait_events(logind.bus, wakeup_fd, 0, UINT64_MAX);
         if (rc == 0) {
           break;
         }

@@ -18,6 +18,9 @@
 #include "test_util.h"
 
 #include <dirent.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/eventfd.h>
@@ -874,6 +877,42 @@ static void test_100_repeated_cycles(void) {
   cb_state_destroy(&st);
 }
 
+static void test_stalled_broker(void) {
+  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  int len = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "korsak-%ld",
+                     (long)getpid());
+  int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+  TEST_ASSERT(listener >= 0);
+  TEST_ASSERT(bind(listener, (struct sockaddr*)&addr,
+                   (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 +
+                               (size_t)len)) == 0);
+  TEST_ASSERT(listen(listener, 2) == 0);
+  char address[160];
+  snprintf(address, sizeof(address), "unix:abstract=%s", addr.sun_path + 1);
+  TEST_ASSERT(setenv("DBUS_SYSTEM_BUS_ADDRESS", address, 1) == 0);
+  struct cb_state st;
+  cb_state_init(&st);
+  korsak_config cfg = make_cfg(&st, 0);
+  uint64_t start = test_now_ns();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  uint64_t elapsed = test_now_ns() - start;
+  TEST_ASSERT(elapsed >= 1900000000ULL && elapsed < 3500000000ULL);
+  TEST_ASSERT(!(korsak_capabilities() & KORSAK_CAP_POWER_EVENTS));
+  int first = accept(listener, NULL, NULL);
+  TEST_ASSERT(first >= 0);
+  close(first);
+  struct pollfd fd = {.fd = listener, .events = POLLIN};
+  TEST_ASSERT(poll(&fd, 1, 3000) == 1);
+  int retry = accept(listener, NULL, NULL);
+  TEST_ASSERT(retry >= 0);
+  start = test_now_ns();
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(test_now_ns() - start < 1000000000ULL);
+  close(retry);
+  close(listener);
+  cb_state_destroy(&st);
+}
+
 int main(void) {
   g_bus = dbus_test_open_system();
 
@@ -887,6 +926,7 @@ int main(void) {
   test_run("spoofed_signal_ignored", test_spoofed_signal_ignored);
   test_run("shutdown_during_quiesce", test_shutdown_during_quiesce);
   test_run("100_repeated_cycles", test_100_repeated_cycles);
+  test_run("stalled_broker", test_stalled_broker);
 
   sd_bus_unref(g_bus);
   return 0;

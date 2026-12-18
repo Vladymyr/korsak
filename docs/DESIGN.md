@@ -69,7 +69,9 @@ Korsak retains ownership for another release attempt at shutdown.
 
 ## Power backends
 
-Linux uses sd-bus on the system bus. The event thread checks `PreparingForSleep`
+Linux uses sd-bus on the system bus. Authentication, Hello and both match
+registrations share a 2 s deadline. Shutdown interrupts the setup wait.
+Each subsequent method call has its own 2 s timeout. The event thread checks `PreparingForSleep`
 before taking the inhibitor. If the read shows sleep preparation, it skips the
 inhibitor. Otherwise it checks again after taking it. A failed read at startup
 prevents backend activation. Init fails if either power capability is required.
