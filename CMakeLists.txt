@@ -7,8 +7,13 @@ include(GNUInstallDirs)
 if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "Korsak supports Linux and Windows")
 endif()
-option(KORSAK_BUILD_TESTS "Build Korsak tests" ON)
-option(KORSAK_BUILD_EXAMPLES "Build Korsak examples" ON)
+set(korsak_top OFF)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(korsak_top ON)
+endif()
+option(KORSAK_INSTALL "Install Korsak" ${korsak_top})
+option(KORSAK_BUILD_TESTS "Build Korsak tests" ${korsak_top})
+option(KORSAK_BUILD_EXAMPLES "Build Korsak examples" ${korsak_top})
 set(KORSAK_SANITIZER "" CACHE STRING "Sanitizer: empty, address, or thread")
 set_property(CACHE KORSAK_SANITIZER PROPERTY STRINGS "" address thread)
 
@@ -124,6 +129,7 @@ if(WIN32)
     endif()
 endif()
 
+if(KORSAK_INSTALL)
 install(TARGETS korsak_shared korsak_static
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -149,6 +155,8 @@ endif()
 configure_file(cmake/korsak.pc.in korsak.pc @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/korsak.pc"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+endif()
 
 if(KORSAK_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     enable_testing()
