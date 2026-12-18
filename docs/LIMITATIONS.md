@@ -114,8 +114,10 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
   `MADV_WIPEONFORK` or the `pthread_atfork` fallback. This guarantee excludes
   calls that skip the handlers, including glibc `_Fork()`, `syscall(SYS_fork)`,
   raw `clone` and `vfork`.
-- On Windows, registering native power notifications pins the containing module
-  until process exit, so a DLL using Korsak cannot be unloaded afterwards.
+- On Windows, setup pins the containing module before notification registration.
+  It stays pinned until process exit even if registration subsequently fails
+  and init returns an error. Unsupported memory or platform requirements
+  fail before this step.
 
 ## Validation coverage
 

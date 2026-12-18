@@ -28,6 +28,7 @@ if(MINGW)
         LINKER:--wrap=PowerUnregisterSuspendResumeNotification
         LINKER:--wrap=__imp_PowerRegisterSuspendResumeNotification
         LINKER:--wrap=__imp_PowerUnregisterSuspendResumeNotification
+        LINKER:--wrap=__imp_VirtualLock LINKER:--wrap=__imp_GetModuleHandleExA
         LINKER:--wrap=__imp_GetTickCount64
         LINKER:--wrap=__imp_QueryUnbiasedInterruptTime)
     add_test(NAME test_power_windows COMMAND test_power_windows)

@@ -516,6 +516,14 @@ korsak_status korsak_init(const korsak_config* config) {
 
   uint32_t memory_caps;
   korsak_status status = probe_memory(&memory_caps);
+  uint32_t possible = KORSAK_CAP_POWER_EVENTS;
+#ifndef _WIN32
+  possible |= KORSAK_CAP_SUSPEND_DELAY;
+#endif
+  if (status == KORSAK_OK &&
+      (config->required_caps & ~(possible | memory_caps))) {
+    status = KORSAK_ERR_UNSUPPORTED;
+  }
   if (status == KORSAK_OK && !korsak_power_start()) {
     status = KORSAK_ERR_BACKEND;
   }

@@ -27,6 +27,19 @@ struct notification {
 static struct notification g_notification;
 static bool g_suspend_on_register;
 static bool g_registration_fails;
+static bool fail_pin, fail_lock;
+static unsigned pins;
+extern BOOL(WINAPI* __real___imp_VirtualLock)(LPVOID, SIZE_T);
+static BOOL WINAPI lock_pages(LPVOID addr, SIZE_T size) {
+  return !fail_lock && __real___imp_VirtualLock(addr, size);
+}
+BOOL(WINAPI* __wrap___imp_VirtualLock)(LPVOID, SIZE_T) = lock_pages;
+extern BOOL(WINAPI* __real___imp_GetModuleHandleExA)(DWORD, LPCSTR, HMODULE*);
+static BOOL WINAPI pin(DWORD flags, LPCSTR name, HMODULE* module) {
+  pins++;
+  return !fail_pin && __real___imp_GetModuleHandleExA(flags, name, module);
+}
+BOOL(WINAPI* __wrap___imp_GetModuleHandleExA)(DWORD, LPCSTR, HMODULE*) = pin;
 static ULONGLONG g_added_sleep_ms;
 /* Shutdown must wipe this before it stops the backend. */
 static const unsigned char* g_wiped_before_unregister;
@@ -387,6 +400,12 @@ int main(void) {
       .on_resume = on_resume,
       .user = &state,
       .required_caps = KORSAK_CAP_LOCK | KORSAK_CAP_POWER_EVENTS};
+  fail_lock = true;
+  CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED && pins == 0);
+  fail_lock = false;
+  fail_pin = true;
+  CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED && pins == 1);
+  fail_pin = false;
   g_registration_fails = true;
   CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED);
   g_registration_fails = false;
