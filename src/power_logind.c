@@ -153,10 +153,6 @@ static bool monitor_owner(struct logind* logind, bool wake) {
     logind->inhibited = false;
   } else if (wake) {
     (void)korsak_power_resume();
-  } else {
-    /* A failed wake check keeps the OS hold until recovery confirms
-     * that logind is awake. End any such hold with UNKNOWN. */
-    korsak_power_lost();
   }
   return true;
 }
@@ -211,6 +207,7 @@ static void dispatch_event(struct logind* logind) {
       korsak_power_set_updating(true);
       if (!monitor_owner(logind, true)) {
         stop_monitor(logind);
+        korsak_power_lost();
       }
       korsak_power_set_updating(false);
       break;
