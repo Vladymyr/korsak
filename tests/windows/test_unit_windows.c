@@ -15,7 +15,7 @@
   } while (0)
 
 static bool all_zero(const void* memory, size_t size) {
-  const unsigned char* bytes = memory;
+  const volatile unsigned char* bytes = memory;
   for (size_t i = 0; i < size; ++i) {
     if (bytes[i] != 0) {
       return false;
@@ -173,7 +173,7 @@ int main(void) {
 
   const char* unknown_description = korsak_strerror((korsak_status)999);
   CHECK(unknown_description && *unknown_description);
-  for (int code = KORSAK_OK; code <= KORSAK_ERR_UNSUPPORTED; ++code) {
+  for (int code = KORSAK_OK; code <= KORSAK_ERR_QUIESCE_REFUSED; ++code) {
     const char* description = korsak_strerror((korsak_status)code);
     CHECK(description && *description);
     CHECK(strcmp(description, unknown_description) != 0);

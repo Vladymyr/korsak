@@ -41,7 +41,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-MinGW runs the static and DLL unit tests (`test_unit_windows` and
+64-bit MinGW runs the static and DLL unit tests (`test_unit_windows` and
 `test_unit_windows_shared`), the PowrProf wrapper test (`test_power_windows`)
 and the example (`example_session_lock`).
 
