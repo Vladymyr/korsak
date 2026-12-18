@@ -170,7 +170,11 @@ KORSAK_API korsak_status korsak_alloc(size_t size, void** out);
  * NULL returns KORSAK_OK in every state. Other pointers return
  * KORSAK_ERR_STATE when Korsak is not initialized or in a fork child. An
  * unknown or already freed pointer returns KORSAK_ERR_INVALID and is not
- * dereferenced. Thread-safe. */
+ * dereferenced. These errors leave the registry unchanged.
+ * KORSAK_OK releases the allocation. KORSAK_ERR_BACKEND means the OS failed
+ * to release an already wiped, deregistered mapping. Discard the pointer
+ * in both cases. A retry in the same instance returns KORSAK_ERR_INVALID
+ * unless the address has been reused. Thread-safe. */
 KORSAK_API korsak_status korsak_free(void* ptr);
 
 /* Forward an application power or session event even if KORSAK_CAP_POWER_EVENTS

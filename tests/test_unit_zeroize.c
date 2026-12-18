@@ -146,6 +146,18 @@ static void test_zeroize_on_free_and_shutdown(void) {
   TEST_ASSERT(failed_mapping == NULL);
   watch_assert_zeroed(s1);
   watch_assert_zeroed(s2);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT_STATUS(korsak_alloc(64, &rem1), KORSAK_OK);
+  test_fill_pattern(rem1, 64, 5);
+  fail_probe = true;
+  TEST_ASSERT_STATUS(korsak_free(rem1), KORSAK_ERR_BACKEND);
+  TEST_ASSERT(test_is_all_zero(rem1, 64));
+  TEST_ASSERT_STATUS(korsak_free(rem1), KORSAK_ERR_INVALID);
+  fail_probe = true;
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_ERR_BACKEND);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(!failed_mapping);
 }
 
 int main(void) {
