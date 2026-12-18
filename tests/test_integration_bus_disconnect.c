@@ -2,7 +2,7 @@
  * Verify capability reports and recovery after a mid-cycle bus disconnect.
  */
 #include "dbus_test_util.h"
-#include "korsak.h"
+#include "../src/internal.h"
 #include "test_util.h"
 
 #include <pthread.h>
@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 
 static bool stale_owner;
+static bool checking_reconnect;
 static atomic_bool queue_cycle;
 
 int __real_sd_bus_add_match_async(sd_bus*, sd_bus_slot**, const char*,
@@ -49,6 +50,7 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
     return sd_bus_error_set_const(error, SD_BUS_ERROR_NAME_HAS_NO_OWNER,
                                   "Gone");
   if (!strcmp(member, "Inhibit") && atomic_exchange(&queue_cycle, false)) {
+    checking_reconnect = true;
     sd_bus* control = dbus_test_open_system();
     TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, true) == 0);
     TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, false) == 0);
@@ -98,6 +100,7 @@ static void on_resume(void* user, korsak_sanitize_result res) {
 }
 
 static void on_caps_change(void* user, uint32_t caps) {
+  TEST_ASSERT(!checking_reconnect);
   struct state* s = (struct state*)user;
   pthread_mutex_lock(&s->mu);
   s->caps_calls++;
@@ -224,6 +227,12 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     const char* interface, const char* member, sd_bus_error* error, char type,
     void* value) {
   TEST_ASSERT(!stale_owner);
+  if (checking_reconnect && !strcmp(member, "PreparingForSleep")) {
+    /* The new inhibitor is visible before the final state check. */
+    TEST_ASSERT(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY);
+    korsak_power_report();
+    checking_reconnect = false;
+  }
   return __real_sd_bus_get_property_trivial(bus, destination, path, interface,
                                             member, error, type, value);
 }
