@@ -905,9 +905,31 @@ static void test_stalled_broker(void) {
   TEST_ASSERT(poll(&fd, 1, 3000) == 1);
   int retry = accept(listener, NULL, NULL);
   TEST_ASSERT(retry >= 0);
+  /* Keep the child's client descriptor open past parent shutdown. */
+  int gate[2];
+  TEST_ASSERT(pipe(gate) == 0);
+  pid_t child = fork();
+  TEST_ASSERT(child >= 0);
+  if (!child) {
+    close(gate[1]);
+    char byte;
+    _exit(read(gate[0], &byte, 1) == 0 ? 0 : 1);
+  }
+  close(gate[0]);
   start = test_now_ns();
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
   TEST_ASSERT(test_now_ns() - start < 1000000000ULL);
+  fd.fd = retry;
+  char bytes[256];
+  ssize_t received;
+  do {
+    TEST_ASSERT(poll(&fd, 1, 1000) == 1);
+    received = read(retry, bytes, sizeof(bytes));
+  } while (received > 0);
+  TEST_ASSERT(received == 0);
+  close(gate[1]);
+  int status;
+  TEST_ASSERT(waitpid(child, &status, 0) == child && !status);
   close(retry);
   close(listener);
   cb_state_destroy(&st);

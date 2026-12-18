@@ -217,7 +217,11 @@ static void stop_monitor(struct logind* logind) {
   korsak_power_set_events(false);
   sd_bus_slot_unref(logind->owner_slot);
   sd_bus_slot_unref(logind->sleep_slot);
-  sd_bus_close_unref(logind->bus);
+  if (logind->bus) {
+    int fd = sd_bus_get_fd(logind->bus);
+    if (fd >= 0) (void)shutdown(fd, SHUT_RDWR);
+    sd_bus_close_unref(logind->bus);
+  }
   *logind = (struct logind){0};
 }
 
