@@ -101,7 +101,8 @@ The [scenario script](../vm/linux/run_scenarios.sh) saves `results.tsv`, probe l
 logind journals and dumps under `runs/<run-id>/` in the state directory.
 The [QMP client](../vm/common/qmp.py) dumps RAM and counts markers. The
 [timing parser](../vm/linux/parse_timings.py) matches probe timestamps to logind's debug journal.
-S2 and S7 require uncompressed
+S3 writes per-cycle measurements and the minimum, median, maximum and sample
+count for each interval to `s3.timings.json`. S2 and S7 require uncompressed
 hibernation and at least 2,000 control hits in swap. S3 and S7 check the probe's
 delay inhibitor and all four capability bits.
 

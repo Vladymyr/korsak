@@ -349,6 +349,7 @@ run_s3() {
     fetch_logind_journal "$t0" "$RUN_DIR/s3.logind.json" "$RUN_DIR/s3.logind.txt"
     stop_probe "$unit"
 
+    python3 "$SCRIPT_DIR/parse_timings.py" "$RUN_DIR/s3.probe.log" "$RUN_DIR/s3.logind.json" > "$RUN_DIR/s3.timings.json"
     if [[ "$ok_cycles" == "10" && "$total_secret" == "0" && "$min_ctrl" -gt 0 && "$pid_pre" == "$pid_post" ]]; then
         record_result "S3" "PASS" "ok_cycles=10/10 total_secret_hits=${total_secret} min_control_hits=${min_ctrl} pid=${pid_pre} dump=${dump} log=$RUN_DIR/s3.probe.log"
     else

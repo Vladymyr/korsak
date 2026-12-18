@@ -4,6 +4,7 @@
 import json
 import re
 import sys
+from statistics import median
 
 
 def parse_probe(path: str):
@@ -55,11 +56,35 @@ def main():
     probe_events = parse_probe(sys.argv[1])
     journal = parse_journal_json(sys.argv[2])
 
+    print(json.dumps(summarize(probe_events, journal), indent=2))
+
+
+def summarize(probe_events, journal):
+    starts = [i for i, (_, _, msg) in enumerate(journal)
+              if "The system will " in msg and " now!" in msg]
+    if len(starts) < 2:
+        return cycle_times(probe_events, journal)
+    cycles = []
+    for start, end in zip(starts, starts[1:] + [len(journal)]):
+        lower = journal[start][0]
+        upper = journal[end][0] if end < len(journal) else float("inf")
+        events = [event for event in probe_events if lower <= event[0] < upper]
+        cycles.append(cycle_times(events, journal[start:end]))
+    summary = {}
+    for key in cycles[0]:
+        if key.endswith("_ms"):
+            values = [cycle[key] for cycle in cycles if cycle[key] is not None]
+            if values:
+                summary[key] = {"min": min(values), "median": median(values),
+                                "max": max(values), "count": len(values)}
+    return {"cycles": cycles, "summary": summary}
+
+
+def cycle_times(probe_events, journal):
     q_enter = [e for e in probe_events if e[1] == "QUIESCE_ENTER"]
     q_return = [e for e in probe_events if e[1] == "QUIESCE_RETURN"]
     r_enter = [e for e in probe_events if e[1] == "RESUME_ENTER"]
 
-    # Use last cycle's timestamps if multiple exist, or first cycle for single-cycle tests.
     t_will_sleep = None
     t_prepare_sent = None
     t_inhib_release = None
@@ -107,7 +132,7 @@ def main():
         "total_will_sleep_to_sleep_start_ms": delta_ms(t_will_sleep, t_sleep_start),
         "prepare_false_to_resume_ms": delta_ms(t_prepare_false, t_re),
     }
-    print(json.dumps(out, indent=2))
+    return out
 
 
 if __name__ == "__main__":
