@@ -116,6 +116,17 @@ extract_field() {
         END { print value }' "$log"
 }
 
+delay_count() {
+    vm_ssh "systemd-inhibit --list --no-pager --no-legend" |
+        awk -v pid="$1" '$1=="korsak" && $4==pid && $NF=="delay" {n++} END {print n+0}'
+}
+
+ready_for_sleep() {
+    [[ "$(extract_field "$1" READY caps)" == 0xf &&
+       "$(extract_field "$1" READY cap_delay)" == 1 &&
+       "$2" =~ ^[1-9][0-9]*$ && "$(delay_count "$2")" == 1 ]]
+}
+
 extract_sentinels() {
     local log="$1"
     SECRET_PREFIX=$(extract_field "$log" "SENTINELS" "secret_prefix")
@@ -195,7 +206,7 @@ run_s1() {
     extract_sentinels "$RUN_DIR/s1.init.log"
     local pid inhib_pre
     pid=$(extract_field "$RUN_DIR/s1.init.log" "READY" "pid")
-    inhib_pre=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    inhib_pre=$(delay_count "$pid") || inhib_pre=-1
 
     local t0
     t0=$(guest_epoch)
@@ -217,7 +228,7 @@ run_s1() {
     fetch_probe_log "$unit" "$RUN_DIR/s1.probe.log"
     fetch_logind_journal "$t0" "$RUN_DIR/s1.logind.json" "$RUN_DIR/s1.logind.txt"
     local inhib_post
-    inhib_post=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    inhib_post=$(delay_count "$pid") || inhib_post=-1
     python3 "$SCRIPT_DIR/parse_timings.py" "$RUN_DIR/s1.probe.log" "$RUN_DIR/s1.logind.json" > "$RUN_DIR/s1.timings.json"
     stop_probe "$unit"
 
@@ -261,7 +272,7 @@ run_s2() {
     boot_id_post=$(vm_ssh "cat /proc/sys/kernel/random/boot_id")
     pid_post=$(vm_ssh "systemctl show -p MainPID --value '$unit'" || echo "0")
     hib_exit=$(vm_ssh "sudo dmesg | grep -c 'hibernation exit'" || true)
-    inhib_post=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    inhib_post=$(delay_count "$pid_pre") || inhib_post=-1
 
     fetch_probe_log "$unit" "$RUN_DIR/s2.probe.log"
     fetch_logind_journal "$t0" "$RUN_DIR/s2.logind.json" "$RUN_DIR/s2.logind.txt"
@@ -568,7 +579,7 @@ run_s8() {
     extract_sentinels "$RUN_DIR/s8.init.log"
     local pid inhib_pre
     pid=$(extract_field "$RUN_DIR/s8.init.log" "READY" "pid")
-    inhib_pre=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    inhib_pre=$(delay_count "$pid") || inhib_pre=-1
 
     # 1. Probe calls korsak_notify(SUSPEND) -> wipes memory and acquires APP_HOLD.
     vm_ssh "sudo kill -USR2 '$pid'"
@@ -603,7 +614,7 @@ run_s8() {
     local inhib_after_wake=0
     local wake_deadline=$(( $(date +%s) + 15 ))
     while (( $(date +%s) < wake_deadline )); do
-        inhib_after_wake=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+        inhib_after_wake=$(delay_count "$pid") || { inhib_after_wake=-1; break; }
         if (( inhib_after_wake >= 1 )); then
             break
         fi
@@ -672,8 +683,10 @@ run_s9() {
     start_probe "$unit"
     fetch_probe_log "$unit" "$RUN_DIR/s9.init.log"
     extract_sentinels "$RUN_DIR/s9.init.log"
+    local pid
+    pid=$(extract_field "$RUN_DIR/s9.init.log" READY pid)
     local inhib_pre
-    inhib_pre=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    inhib_pre=$(delay_count "$pid") || inhib_pre=-1
 
     local t0 con_off deadline
     t0=$(guest_epoch)
@@ -703,7 +716,7 @@ run_s9() {
     fetch_probe_log "$unit" "$RUN_DIR/s9.probe.log"
     fetch_logind_journal "$t0" "$RUN_DIR/s9.logind.json" "$RUN_DIR/s9.logind.txt"
     local inhib_post wake_irq
-    inhib_post=$(vm_ssh "systemd-inhibit --list --no-pager" | grep -c "korsak" || true)
+    inhib_post=$(delay_count "$pid") || inhib_post=-1
     wake_irq=$(vm_ssh "cat /sys/power/pm_wakeup_irq" || echo none)
     wake_irq+=":$(vm_ssh "cat /proc/interrupts" | awk -v i="${wake_irq}:" '$1 == i { print $NF }')"
     python3 "$SCRIPT_DIR/parse_timings.py" "$RUN_DIR/s9.probe.log" "$RUN_DIR/s9.logind.json" > "$RUN_DIR/s9.timings.json"
