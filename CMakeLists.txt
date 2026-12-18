@@ -91,7 +91,7 @@ else()
     target_link_libraries(korsak_obj PRIVATE ${korsak_dependencies} korsak_sanitizer_flags)
     add_library(korsak_shared SHARED $<TARGET_OBJECTS:korsak_obj>)
     add_library(korsak_static STATIC $<TARGET_OBJECTS:korsak_obj>)
-    target_link_options(korsak_shared PRIVATE LINKER:-z,nodelete LINKER:--no-undefined)
+    target_link_options(korsak_shared PRIVATE LINKER:-z,nodelete LINKER:-z,now LINKER:--no-undefined)
     # The soname changes only with the major version, which an ABI break bumps.
     set_target_properties(korsak_shared PROPERTIES
         VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
