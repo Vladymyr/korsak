@@ -25,9 +25,11 @@ Korsak defers `on_caps_change` until all holds end, so reports can arrive
 late or miss short-lived changes. Korsak checks `required_caps` only at init.
 
 Other local processes can exhaust logind's `InhibitorsMax` limit. If Korsak
-cannot acquire the inhibitor at init or after wake, `KORSAK_CAP_SUSPEND_DELAY`
-stays clear. If you require the delay, check this bit in `on_resume` or
-`on_caps_change` before restoring secrets.
+cannot acquire a required delay at init, init fails. Otherwise a failed
+acquisition leaves `KORSAK_CAP_SUSPEND_DELAY` clear. If you restore secrets
+in `on_resume`, check this bit with `korsak_capabilities()` there.
+`on_caps_change` runs only after `on_resume` returns, so it can guide
+restoration only if you wait.
 
 If the system bus is missing at init or disconnects later, Linux
 clears both power bits and retries after 1 s, doubling to 60 s. Power events
