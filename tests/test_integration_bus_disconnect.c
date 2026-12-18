@@ -121,8 +121,8 @@ static void test_bus_disconnect_mid_cycle(void) {
   pthread_mutex_unlock(&s.mu);
   TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 5000u));
 
-  /* Kill the private dbus-daemon itself. */
-  TEST_ASSERT(kill(dbus_pid, SIGTERM) == 0);
+  /* Prevent a graceful shutdown from reporting owner loss first. */
+  TEST_ASSERT(kill(dbus_pid, SIGKILL) == 0);
 
   pthread_mutex_lock(&s.mu);
   dl = test_deadline_monotonic(5000u);
