@@ -144,7 +144,11 @@ restart_mock() {
     # The test observed the name disappear. Reap the old mock and own the new
     # one directly so every failure path goes through the same cleanup.
     wait "$MOCK_PID" 2>/dev/null || true
-    start_mock -p '{"PreparingForSleep":true}'
+    if [[ ${KORSAK_RESTART_AWAKE:-0} == 1 ]]; then
+        start_mock
+    else
+        start_mock -p '{"PreparingForSleep":true}'
+    fi
 }
 restart_bus() {
     wait "$DBUS_PID" 2>/dev/null || true

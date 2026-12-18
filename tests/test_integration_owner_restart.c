@@ -106,6 +106,16 @@ static void test_owner_restart(void) {
       dbus_test_wait_name_owner(bus, "org.freedesktop.login1", true, 5000u),
       "new mock did not claim org.freedesktop.login1");
 
+  if (getenv("KORSAK_RESTART_AWAKE")) {
+    TEST_ASSERT(wait_caps(power_mask, power_mask, 5000u));
+    TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
+    TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+    TEST_ASSERT(!s.quiesce_calls && !s.resume_calls);
+    sd_bus_unref(bus);
+    pthread_cond_destroy(&s.cv);
+    pthread_mutex_destroy(&s.mu);
+    return;
+  }
   /* The replacement already has PreparingForSleep set. No prepare signal
    * will arrive for this cycle. */
   pthread_mutex_lock(&s.mu);

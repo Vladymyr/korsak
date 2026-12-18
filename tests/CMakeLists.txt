@@ -57,6 +57,9 @@ korsak_add_integration_test(test_integration_lifecycle      test_integration_lif
 target_link_options(test_integration_lifecycle PRIVATE
     LINKER:--wrap=close LINKER:--wrap=eventfd LINKER:--wrap=clock_gettime)
 korsak_add_integration_test(test_integration_owner_restart  test_integration_owner_restart.c)
+add_test(NAME test_integration_owner_awake COMMAND "${PROJECT_SOURCE_DIR}/scripts/run_with_mock_logind.sh" $<TARGET_FILE:test_integration_owner_restart>)
+    set_tests_properties(test_integration_owner_awake PROPERTIES LABELS integration TIMEOUT 55
+        ENVIRONMENT "KORSAK_RESTART_AWAKE=1;KORSAK_MOCK_COMMAND_TIMEOUT=25s")
 korsak_add_integration_test(test_integration_mock_killed    test_integration_mock_killed.c)
 korsak_add_integration_test(test_integration_bus_disconnect test_integration_bus_disconnect.c)
 target_link_options(test_integration_bus_disconnect PRIVATE LINKER:--wrap=sd_bus_call_method)
