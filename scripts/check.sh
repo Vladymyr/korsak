@@ -83,6 +83,7 @@ check_asan() {
 }
 
 check_tsan() {
+    local -x TSAN_OPTIONS=halt_on_error=1
     local dir="${BUILD_ROOT}/tsan"
     rm -rf -- "$dir" || return
     cmake -S "$ROOT" -B "$dir" \
@@ -105,12 +106,14 @@ check_valgrind_unit() {
         echo "gcc-release build missing; cannot run valgrind" >&2
         return 1
     fi
-    local bins=(
-        "${dir}/tests/test_unit_lifecycle"
-        "${dir}/tests/test_unit_shared"
-        "${dir}/tests/test_unit_memory"
-        "${dir}/tests/test_unit_zeroize"
-    )
+    local -a bins
+    local manifest="${dir}/unit-tests.json"
+    ctest --test-dir "$dir" -L unit --show-only=json-v1 >"$manifest" || return
+    mapfile -t bins < <(python3 -c 'import json, sys
+for test in json.load(sys.stdin)["tests"]:
+    if test["name"] not in ("test_shared_binding", "test_static_visibility"):
+        print(test["command"][0])' <"$manifest")
+    (( ${#bins[@]} )) || return 1
     local bin
     for bin in "${bins[@]}"; do
         if [ ! -x "$bin" ]; then
@@ -164,6 +167,7 @@ check_lto_zeroize() {
     configure_lto "$dir" &&
     cmake --build "$dir" -j "$JOBS" &&
     ctest --test-dir "$dir" --no-tests=error --output-on-failure &&
+    nm -D "$dir/libkorsak.so" | grep -E ' U (explicit_bzero|__explicit_bzero_chk)(@|$)' &&
     configure_lto "$fallback" -DKORSAK_HAVE_EXPLICIT_BZERO=OFF &&
     cmake --build "$fallback" -j "$JOBS" --target test_unit_zeroize &&
     ctest --test-dir "$fallback" --no-tests=error --output-on-failure -R '^test_unit_zeroize$'

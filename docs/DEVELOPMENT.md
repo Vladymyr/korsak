@@ -89,6 +89,8 @@ on `PKG_CONFIG_PATH`.
 
 ## Linux verification
 
+The verification script requires CMake 3.20 or later and Python 3.
+
 ```sh
 KORSAK_JOBS=2 scripts/check.sh
 ```
