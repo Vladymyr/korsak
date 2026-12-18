@@ -101,6 +101,9 @@ The [scenario script](../vm/linux/run_scenarios.sh) saves `results.tsv`, probe l
 logind journals and dumps under `runs/<run-id>/` in the state directory.
 The [QMP client](../vm/common/qmp.py) dumps RAM and counts markers. The
 [timing parser](../vm/linux/parse_timings.py) matches probe timestamps to logind's debug journal.
+S2 and S7 require uncompressed
+hibernation and at least 2,000 control hits in swap. S3 and S7 check the probe's
+delay inhibitor and all four capability bits.
 
 - Use OVMF for repeated S3. With SeaBIOS on QEMU 8.2 q35, the first wake reset
   ICH9's `PMBASE` and `ACPI_CNTL`. Later suspend attempts returned in about 0.2 ms.

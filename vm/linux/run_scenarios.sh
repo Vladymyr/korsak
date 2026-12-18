@@ -502,6 +502,10 @@ run_s6() {
 }
 
 run_s7() {
+    if ! vm_ssh "grep -E '(^|[[:space:]])hibernate=nocompress([[:space:]]|$)' /proc/cmdline" >/dev/null; then
+        record_result "S7" "INCONCLUSIVE" "hibernate=nocompress missing"
+        return
+    fi
     echo "=== [S7] Suspend-then-hibernate ==="
     enable_logind_debug
     # Disable QEMU rtc_cmos (00:04) wakeup during S7 because its 1-second
@@ -512,11 +516,22 @@ run_s7() {
     vm_ssh "echo disabled | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup >/dev/null && sudo mkdir -p /etc/systemd/sleep.conf.d && printf '[Sleep]\nHibernateDelaySec=5s\n' | sudo tee /etc/systemd/sleep.conf.d/zz-korsak-s7.conf >/dev/null"
 
     local unit="korsak-probe-s7"
-    start_probe "$unit"
+    if ! start_probe "$unit" --require-all-caps; then
+        record_result "S7" "FAIL" "probe failed to start with required capabilities"
+        stop_probe "$unit"
+        cleanup_guest_overrides
+        return
+    fi
     fetch_probe_log "$unit" "$RUN_DIR/s7.init.log"
     extract_sentinels "$RUN_DIR/s7.init.log"
     local pid_pre boot_id_pre
     pid_pre=$(extract_field "$RUN_DIR/s7.init.log" "READY" "pid")
+    if ! ready_for_sleep "$RUN_DIR/s7.init.log" "$pid_pre"; then
+        record_result "S7" "FAIL" "missing capabilities or delay inhibitor"
+        stop_probe "$unit"
+        cleanup_guest_overrides
+        return
+    fi
     boot_id_pre=$(vm_ssh "cat /proc/sys/kernel/random/boot_id")
 
     local t0
@@ -565,6 +580,8 @@ run_s7() {
     boot_id_post=$(vm_ssh "cat /proc/sys/kernel/random/boot_id")
     pid_post=$(vm_ssh "systemctl show -p MainPID --value '$unit'" || echo "0")
 
+    local s7_delay
+    s7_delay=$(delay_count "$pid_pre") || s7_delay=-1
     fetch_probe_log "$unit" "$RUN_DIR/s7.probe.log"
     fetch_logind_journal "$t0" "$RUN_DIR/s7.logind.json" "$RUN_DIR/s7.logind.txt"
     python3 "$SCRIPT_DIR/parse_timings.py" "$RUN_DIR/s7.probe.log" "$RUN_DIR/s7.logind.json" > "$RUN_DIR/s7.timings.json"
@@ -577,7 +594,9 @@ run_s7() {
     q_cnt=$(grep -c "EVENT=QUIESCE_ENTER" "$RUN_DIR/s7.probe.log" || true)
     r_cnt=$(grep -c "EVENT=RESUME_ENTER" "$RUN_DIR/s7.probe.log" || true)
 
-    if [[ "$s3_secret_cnt" == "0" && "$s3_control_cnt" -gt 0 && "$swap_secret_cnt" == "0" && "$swap_control_cnt" -gt 0 && "$boot_id_pre" == "$boot_id_post" && "$pid_pre" == "$pid_post" && "$res" == "OK" && "$all_zero" == "1" &&
+    if [[ "$s3_secret_cnt" == "0" && "$s3_control_cnt" -gt 0 && "$swap_secret_cnt" == "0" && "$swap_control_cnt" -ge 2000 &&
+          "$(extract_field "$RUN_DIR/s7.probe.log" RESUME_ENTER control_intact)" == 1 &&
+          "$(extract_field "$RUN_DIR/s7.probe.log" RESUME_ENTER caps)" == 0xf && "$s7_delay" == 1 && "$boot_id_pre" == "$boot_id_post" && "$pid_pre" == "$pid_post" && "$res" == "OK" && "$all_zero" == "1" &&
           "$q_cnt" == "1" && "$r_cnt" == "1" ]]; then
         record_result "S7" "PASS" "s3_secret_hits=${s3_secret_cnt} s3_control_hits=${s3_control_cnt} swap_secret_hits=${swap_secret_cnt} swap_control_hits=${swap_control_cnt} pid=${pid_pre}==${pid_post} q_cnt=${q_cnt} r_cnt=${r_cnt} result=${res} all_zero=${all_zero} s3_dump=${s3_dump} swap=${SWAP_DISK} log=$RUN_DIR/s7.probe.log"
     else
