@@ -7,6 +7,8 @@
 #include <powrprof.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
+#include <errno.h>
 #include <string.h>
 
 static void stamp(const char* what) {
@@ -35,16 +37,27 @@ static BOOL enable_shutdown_privilege(void) {
   return err == ERROR_SUCCESS;
 }
 
+static int seconds(const char* value) {
+  if (!*value || value[strspn(value, "0123456789")]) return -1;
+  errno = 0;
+  long n = strtol(value, NULL, 10);
+  return errno || n > INT_MAX ? -1 : (int)n;
+}
+
 int main(int argc, char** argv) {
-  if (argc < 4) {
+  if (argc < 4 || argc > 5 || (argc == 5 && strcmp(argv[4], "--no-input")) ||
+      (strcmp(argv[1], "sleep") && strcmp(argv[1], "hibernate") &&
+       strcmp(argv[1], "shutdown-h")) ||
+      seconds(argv[2]) < 0 || seconds(argv[3]) <= 0) {
     fprintf(stderr,
-            "usage: sleepwake <sleep|hibernate> <countdown_s> <wake_after_s> "
+            "usage: sleepwake <sleep|hibernate|shutdown-h> <countdown_s> "
+            "<wake_after_s> "
             "[--no-input]\n");
     return 2;
   }
   BOOLEAN hibernate = strcmp(argv[1], "hibernate") == 0;
   BOOL shutdown_h = strcmp(argv[1], "shutdown-h") == 0;
-  int countdown = atoi(argv[2]), wake_after = atoi(argv[3]);
+  int countdown = seconds(argv[2]), wake_after = seconds(argv[3]);
   BOOL input = !(argc > 4 && strcmp(argv[4], "--no-input") == 0);
   if (!enable_shutdown_privilege()) {
     stamp("ERROR SeShutdownPrivilege");
