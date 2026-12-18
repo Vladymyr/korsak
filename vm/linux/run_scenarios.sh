@@ -28,6 +28,10 @@ record_result() {
 }
 
 cleanup_guest_overrides() {
+    if vm_is_running && ! vm_ssh true >/dev/null 2>&1; then
+        vm_qmp wakeup >/dev/null 2>&1 || true
+        wait_for_ssh 60 || true
+    fi
     if vm_is_running && vm_ssh true >/dev/null 2>&1; then
         vm_ssh "sudo rm -f /etc/systemd/logind.conf.d/zz-korsak-test.conf /etc/systemd/sleep.conf.d/zz-korsak-s7.conf && sudo systemctl restart systemd-logind" >/dev/null 2>&1 || true
     fi
@@ -710,7 +714,9 @@ run_s9() {
     fi
 }
 
+set -E
 trap cleanup_guest_overrides ERR
+trap 'cleanup_guest_overrides; exit 1' INT TERM HUP
 
 if ! vm_is_running; then
     "$SCRIPT_DIR/vm.sh" start
