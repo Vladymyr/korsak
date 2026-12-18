@@ -119,28 +119,6 @@ static korsak_config config(void) {
   return cfg;
 }
 
-static int set_preparing_for_sleep(sd_bus* bus, bool value) {
-  sd_bus_message* m = NULL;
-  sd_bus_message* reply = NULL;
-  sd_bus_error err = SD_BUS_ERROR_NULL;
-  int r = sd_bus_message_new_method_call(
-      bus, &m, "org.freedesktop.login1", "/org/freedesktop/login1",
-      "org.freedesktop.DBus.Mock", "UpdateProperties");
-  if (r >= 0)
-    r = sd_bus_message_append(m, "s", "org.freedesktop.login1.Manager");
-  if (r >= 0) r = sd_bus_message_open_container(m, 'a', "{sv}");
-  if (r >= 0) r = sd_bus_message_open_container(m, 'e', "sv");
-  if (r >= 0)
-    r = sd_bus_message_append(m, "sv", "PreparingForSleep", "b", (int)value);
-  if (r >= 0) r = sd_bus_message_close_container(m);
-  if (r >= 0) r = sd_bus_message_close_container(m);
-  if (r >= 0) r = sd_bus_call(bus, m, 2000000u, &err, &reply);
-  sd_bus_message_unref(m);
-  sd_bus_message_unref(reply);
-  sd_bus_error_free(&err);
-  return r;
-}
-
 static atomic_bool fail_state;
 
 int __real_sd_bus_get_property_trivial(sd_bus*, const char*, const char*,
@@ -159,13 +137,13 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
 
 static void test_unknown_sleep_state(void) {
   sd_bus* bus = dbus_test_open_system();
-  TEST_ASSERT(set_preparing_for_sleep(bus, true) >= 0);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, true) >= 0);
   korsak_config cfg = config();
   cfg.required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY;
   atomic_store(&fail_state, true);
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
   atomic_store(&fail_state, false);
-  TEST_ASSERT(set_preparing_for_sleep(bus, false) >= 0);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, false) >= 0);
   sd_bus_unref(bus);
 }
 
@@ -249,7 +227,7 @@ static void test_failed_baseline_is_not_ok(void) {
 static void test_preparing_at_start_starts_closed(void) {
   sd_bus* bus = dbus_test_open_system();
   cb_reset();
-  TEST_ASSERT(set_preparing_for_sleep(bus, true) >= 0);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, true) >= 0);
   korsak_config cfg = config();
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
   TEST_ASSERT((korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) == 0);
@@ -260,7 +238,7 @@ static void test_preparing_at_start_starts_closed(void) {
   TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_ERR_SUSPENDING);
   TEST_ASSERT(p == NULL);
 
-  TEST_ASSERT(set_preparing_for_sleep(bus, false) >= 0);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, false) >= 0);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) >= 0);
   TEST_ASSERT(wait_resumes(1));
   pthread_mutex_lock(&g_cb.mu);

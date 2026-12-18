@@ -146,6 +146,38 @@ static void* init_instance(struct callbacks* c) {
   return secret;
 }
 
+static void test_overlapping_wake(void) {
+  struct callbacks c = {.accept = true};
+  (void)init_instance(&c);
+  os_suspend();
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+  unsigned previous = atomic_load(&g_os_resumes);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  wait_dispatch(&g_os_resumes, previous);
+  TEST_ASSERT(c.resumes == 0);
+  void* block;
+  TEST_ASSERT_STATUS(korsak_alloc(16, &block), KORSAK_ERR_SUSPENDING);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+  os_resume();
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 1);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+static void test_late_wake_zero_budget(void) {
+  struct callbacks c = {.accept = true};
+  (void)init_instance(&c);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+  unsigned previous = atomic_load(&g_os_resumes);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  wait_dispatch(&g_os_resumes, previous);
+  TEST_ASSERT(c.resumes == 0 && c.quiesces == 1 && c.budget == 0);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+  os_resume();
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 static void test_shared_app_first(void) {
   struct callbacks c = {.accept = true, .sleep_in_resume = true};
   void* secret = init_instance(&c);
@@ -350,6 +382,8 @@ int main(void) {
   g_bus = dbus_test_open_system();
   TEST_ASSERT(dbus_test_set_delay_max_usec(g_bus, LOGIND_DELAY_MS * 1000ULL) ==
               0);
+  test_run("overlapping_wake", test_overlapping_wake);
+  test_run("late_wake_zero_budget", test_late_wake_zero_budget);
   test_run("shared_app_first", test_shared_app_first);
   test_run("shared_os_first", test_shared_os_first);
   test_run("app_retries_os_refusal", test_app_retries_os_refusal);

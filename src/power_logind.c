@@ -129,7 +129,7 @@ static bool read_sleep_state(struct logind* logind, int* preparing) {
                                      'b', preparing) >= 0;
 }
 
-static bool monitor_owner(struct logind* logind) {
+static bool monitor_owner(struct logind* logind, bool wake) {
   if (!logind->owner[0]) {
     return true; /* Keep watching for NameOwnerChanged. */
   }
@@ -139,7 +139,7 @@ static bool monitor_owner(struct logind* logind) {
   if (!read_sleep_state(logind, &preparing)) {
     return false;
   }
-  if (!preparing) {
+  if (!preparing && !logind->inhibited) {
     connect_owner(logind);
     if (!read_sleep_state(logind, &preparing)) {
       return false;
@@ -151,6 +151,12 @@ static bool monitor_owner(struct logind* logind) {
     korsak_power_set_events(true);
     korsak_power_prepare(0, 0);
     logind->inhibited = false;
+  } else if (wake) {
+    (void)korsak_power_resume();
+  } else {
+    /* A failed wake check keeps the OS hold until recovery confirms
+     * that logind is awake. End any such hold with UNKNOWN. */
+    korsak_power_lost();
   }
   return true;
 }
@@ -172,7 +178,7 @@ static bool start_monitor(struct logind* logind) {
       !resolve_owner(logind)) {
     return false;
   }
-  return monitor_owner(logind);
+  return monitor_owner(logind, false);
 }
 
 static void stop_monitor(struct logind* logind) {
@@ -202,19 +208,18 @@ static void dispatch_event(struct logind* logind) {
       break;
     }
     case RESUME:
-      if (!logind->inhibited) {
-        korsak_power_set_updating(true);
-        connect_owner(logind); /* re-reads the delay and re-arms */
-        korsak_power_set_updating(false);
+      korsak_power_set_updating(true);
+      if (!monitor_owner(logind, true)) {
+        stop_monitor(logind);
       }
-      (void)korsak_power_resume();
+      korsak_power_set_updating(false);
       break;
     case OWNER_CHANGED:
       korsak_power_set_updating(true);
       korsak_power_set_events(false);
       logind->inhibited = false;
       korsak_power_lost();
-      if (!monitor_owner(logind)) {
+      if (!monitor_owner(logind, false)) {
         stop_monitor(logind);
       }
       korsak_power_set_updating(false);

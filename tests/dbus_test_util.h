@@ -296,4 +296,26 @@ static inline int dbus_test_send_spoofed_prepare_for_sleep(sd_bus* bus,
   return r >= 0 ? 0 : r;
 }
 
+static inline int dbus_test_set_preparing_for_sleep(sd_bus* bus, bool value) {
+  sd_bus_message* m = NULL;
+  sd_bus_message* reply = NULL;
+  sd_bus_error err = SD_BUS_ERROR_NULL;
+  int r = sd_bus_message_new_method_call(
+      bus, &m, "org.freedesktop.login1", "/org/freedesktop/login1",
+      "org.freedesktop.DBus.Mock", "UpdateProperties");
+  if (r >= 0)
+    r = sd_bus_message_append(m, "s", "org.freedesktop.login1.Manager");
+  if (r >= 0) r = sd_bus_message_open_container(m, 'a', "{sv}");
+  if (r >= 0) r = sd_bus_message_open_container(m, 'e', "sv");
+  if (r >= 0)
+    r = sd_bus_message_append(m, "sv", "PreparingForSleep", "b", (int)value);
+  if (r >= 0) r = sd_bus_message_close_container(m);
+  if (r >= 0) r = sd_bus_message_close_container(m);
+  if (r >= 0) r = sd_bus_call(bus, m, 2000000u, &err, &reply);
+  sd_bus_message_unref(m);
+  sd_bus_message_unref(reply);
+  sd_bus_error_free(&err);
+  return r;
+}
+
 #endif  // KORSAK_TESTS_DBUS_TEST_UTIL_H_
