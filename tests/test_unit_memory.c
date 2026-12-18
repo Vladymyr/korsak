@@ -405,6 +405,8 @@ static void check_fork_child(void) {
   korsak_config cfg = make_cfg();
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
 
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
   void* parent_buf = NULL;
   TEST_ASSERT_STATUS(korsak_alloc(4096u, &parent_buf), KORSAK_OK);
   TEST_ASSERT(parent_buf != NULL);
@@ -413,6 +415,10 @@ static void check_fork_child(void) {
   pid_t pid = fork();
   TEST_ASSERT(pid >= 0);
   if (pid == 0) {
+    if (korsak_init(NULL) != KORSAK_ERR_STATE ||
+        korsak_last_sanitize() != KORSAK_SANITIZE_NONE ||
+        korsak_notify(KORSAK_EVENT_SUSPEND, 0) != KORSAK_ERR_STATE)
+      _exit(37);
     if (korsak_free(NULL) != KORSAK_OK) {
       _exit(35);
     }

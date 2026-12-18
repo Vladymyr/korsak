@@ -20,10 +20,6 @@ static inline void korsak_mutex_lock(korsak_mutex* mutex) {
   AcquireSRWLockExclusive(mutex);
 }
 
-static inline bool korsak_mutex_trylock(korsak_mutex* mutex) {
-  return TryAcquireSRWLockExclusive(mutex) != 0;
-}
-
 static inline void korsak_mutex_unlock(korsak_mutex* mutex) {
   ReleaseSRWLockExclusive(mutex);
 }
@@ -76,10 +72,6 @@ typedef pthread_mutex_t korsak_mutex;
 
 static inline void korsak_mutex_lock(korsak_mutex* mutex) {
   pthread_mutex_lock(mutex);
-}
-
-static inline bool korsak_mutex_trylock(korsak_mutex* mutex) {
-  return pthread_mutex_trylock(mutex) == 0;
 }
 
 static inline void korsak_mutex_unlock(korsak_mutex* mutex) {

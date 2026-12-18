@@ -16,9 +16,8 @@ enum state { OFF, STARTING, ACTIVE, TRANSITION, STOPPING };
 enum callback { NO_CALLBACK, QUIESCE_CALLBACK, ACTIVE_CALLBACK };
 enum holder { OS_HOLD = 1u, APP_HOLD = 2u };
 
-/* g_life serializes init/shutdown. g_mu guards state and the registry.
- * Neither is held by the thread invoking a user callback. */
-static korsak_mutex g_life = KORSAK_MUTEX_INIT;
+/* STARTING and STOPPING reserve the lifecycle under g_mu. Drop the mutex
+ * before invoking callbacks or waiting for the backend. */
 static korsak_mutex g_mu = KORSAK_MUTEX_INIT;
 static korsak_cond g_event_done = KORSAK_COND_INIT;
 static KORSAK_THREAD_LOCAL enum callback g_callback;
@@ -48,15 +47,14 @@ static bool g_offset_valid;
 #ifndef _WIN32
 _Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "fork flag must be lock-free");
 
-/* Linux lock order: g_life -> g_inhibit -> g_mu. g_inhibit covers the
+/* Linux lock order: g_inhibit -> g_mu. g_inhibit covers the
  * blocking Inhibit call so fork cannot inherit the reply's transient fd.
- * atfork only try-locks g_life to avoid deadlocking against shutdown. */
+ * Neither lock spans a callback or a thread join. */
 static korsak_mutex g_inhibit = KORSAK_MUTEX_INIT;
 static pthread_cond_t g_ready = PTHREAD_COND_INITIALIZER;
 static pthread_once_t g_atfork_once = PTHREAD_ONCE_INIT;
 static int g_atfork_error;
 static _Atomic bool g_forked;
-static KORSAK_THREAD_LOCAL bool g_fork_holds_life;
 static int g_inhibitor_fd = -1;
 static bool g_thread_ready;
 static bool g_power_updating;
@@ -68,7 +66,6 @@ static bool forked(void) {
 
 static void fork_prepare(void) {
   if (!forked()) {
-    g_fork_holds_life = korsak_mutex_trylock(&g_life);
     korsak_mutex_lock(&g_inhibit);
     korsak_mutex_lock(&g_mu);
   }
@@ -78,9 +75,6 @@ static void fork_parent(void) {
   if (!forked()) {
     korsak_mutex_unlock(&g_mu);
     korsak_mutex_unlock(&g_inhibit);
-    if (g_fork_holds_life) {
-      korsak_mutex_unlock(&g_life);
-    }
   }
 }
 
@@ -89,12 +83,10 @@ static void fork_child(void) {
     return;
   }
   /* fork_prepare holds g_inhibit and g_mu, so state is stable here. A child
-   * forked while Korsak is OFF owns no thread, bus or fd and stays usable,
-   * but only if no other thread held g_life (mid init/shutdown) at fork. */
-  if (g_state == OFF && g_fork_holds_life) {
+   * forked while Korsak is OFF owns no thread, bus or fd and stays usable. */
+  if (g_state == OFF) {
     korsak_mutex_unlock(&g_mu);
     korsak_mutex_unlock(&g_inhibit);
-    korsak_mutex_unlock(&g_life);
     return;
   }
   if (g_inhibitor_fd >= 0) {
@@ -500,14 +492,10 @@ korsak_status korsak_init(const korsak_config* config) {
     return KORSAK_ERR_BACKEND;
   }
 #endif
-  if (!korsak_mutex_trylock(&g_life)) {
-    return KORSAK_ERR_STATE;
-  }
 
   korsak_mutex_lock(&g_mu);
   if (g_state != OFF) {
     korsak_mutex_unlock(&g_mu);
-    korsak_mutex_unlock(&g_life);
     return KORSAK_ERR_STATE;
   }
   g_state = STARTING;
@@ -570,7 +558,6 @@ korsak_status korsak_init(const korsak_config* config) {
     g_state = OFF;
     korsak_mutex_unlock(&g_mu);
   }
-  korsak_mutex_unlock(&g_life);
   return status;
 }
 
@@ -668,13 +655,12 @@ korsak_status korsak_free(void* ptr) {
 }
 
 korsak_status korsak_shutdown(void) {
-  if (forked() || g_callback != NO_CALLBACK || !korsak_mutex_trylock(&g_life)) {
+  if (forked() || g_callback != NO_CALLBACK) {
     return KORSAK_ERR_STATE;
   }
   korsak_mutex_lock(&g_mu);
   if (g_state != ACTIVE && g_state != TRANSITION) {
     korsak_mutex_unlock(&g_mu);
-    korsak_mutex_unlock(&g_life);
     return KORSAK_ERR_STATE;
   }
   g_state = STOPPING;
@@ -715,7 +701,6 @@ korsak_status korsak_shutdown(void) {
   g_last_result = KORSAK_SANITIZE_NONE; /* never report a previous instance */
   g_state = OFF;
   korsak_mutex_unlock(&g_mu);
-  korsak_mutex_unlock(&g_life);
   return status;
 }
 

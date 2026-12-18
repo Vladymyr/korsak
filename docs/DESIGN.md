@@ -41,13 +41,12 @@ For exposure through other mappings, dumps or physical access, see the
 
 ## Event lifecycle
 
-`g_life` serializes startup and shutdown. `g_mu` protects the registry, state,
+`STARTING` and `STOPPING` reserve the lifecycle. `g_mu` protects the registry, state,
 holds and clock baseline. The core drops it for user callbacks and serializes
 event callers with a condition variable. Capabilities are atomic. On Linux the
-lock order is `g_life -> g_inhibit -> g_mu`. The fork handler only tries
-`g_life` to avoid deadlock with a shutdown waiting for a callback. It waits on
+lock order is `g_inhibit -> g_mu`. Neither spans callbacks or thread joins. The fork handler waits on
 `g_inhibit` during the blocking inhibitor call and fd handoff (2 s call timeout).
-On Windows the lock order is `g_life -> g_dispatch -> g_mu`. `g_dispatch`
+On Windows the lock order is `g_dispatch -> g_mu`. `g_dispatch`
 serializes PowrProf callbacks, and shutdown drops it before calling
 `PowerUnregisterSuspendResumeNotification`.
 

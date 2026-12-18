@@ -45,6 +45,13 @@ __attribute__((used)) int __wrap_close(int fd) {
   return __real_close(fd);
 }
 
+static void fork_during_lifecycle(void) {
+  pid_t child = fork();
+  TEST_ASSERT(child >= 0);
+  if (!child) _exit(korsak_init(NULL) == KORSAK_ERR_STATE ? 0 : 1);
+  int status;
+  TEST_ASSERT(waitpid(child, &status, 0) == child && status == 0);
+}
 static bool start_observed;
 static _Thread_local bool simulate_suspend;
 
@@ -61,6 +68,8 @@ __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
 int __real_eventfd(unsigned int initval, int flags);
 __attribute__((used)) int __wrap_eventfd(unsigned int initval, int flags) {
   TEST_ASSERT_STATUS(korsak_free(NULL), KORSAK_OK);
+  TEST_ASSERT(flags & EFD_CLOEXEC);
+  if (!start_observed) fork_during_lifecycle();
   start_observed = true;
   return __real_eventfd(initval, flags);
 }
@@ -186,6 +195,7 @@ static bool test_on_quiesce(void* user, uint32_t timeout_ms) {
     }
   }
 
+  if (hold && !s->quiesce_return_val) fork_during_lifecycle();
   bool ret = s->quiesce_return_val;
   wipe_before_close = s->verify_wipe;
   wipe_len = s->verify_wipe_len;
@@ -740,6 +750,12 @@ static void test_shutdown_during_quiesce(void) {
       make_cfg(&st, KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY);
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
 
+  void* secret;
+  TEST_ASSERT_STATUS(korsak_alloc(64, &secret), KORSAK_OK);
+  test_fill_pattern(secret, 64, 7);
+  st.verify_wipe = secret;
+  st.verify_wipe_len = 64;
+  st.quiesce_return_val = false;
   pthread_mutex_lock(&st.mu);
   st.hold_quiesce = true;
   pthread_mutex_unlock(&st.mu);
