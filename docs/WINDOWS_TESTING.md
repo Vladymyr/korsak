@@ -170,11 +170,11 @@ py="$HOME/korsak-vms/hiberfil-venv/bin/python"
 "$py" -m pip install dissect.hypervisor dissect.volume dissect.ntfs dissect.util xpress-lz77
 ```
 
-W6 requires a NONE baseline, withheld suspend delivery and a later UNKNOWN poll.
-
-Server 2022 (the verifier shuts down the guest on exit; if W2 misses the COM1
-pause, its fallback tries raw hiberfile extraction with `sfdisk` and
-`ntfscat`):
+On Server 2022, the verifier shuts down the guest on exit. If W2 misses the
+COM1 pause, it tries raw extraction with `sfdisk` and `ntfscat`. A successful
+resume without a RAM capture is inconclusive. Use the decoder below to check
+compressed pages. W6 requires a NONE baseline, withheld suspend delivery and
+a later UNKNOWN poll.
 
 ```sh
 python3 vm/windows/scenarios.py "$run" setup w1 w3 w4 w5 w6

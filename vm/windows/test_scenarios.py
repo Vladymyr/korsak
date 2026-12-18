@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from control import vm_running
-from scenarios import resume_lines, slow_quiesce_passed, withheld_notifications
+from scenarios import hibernate_result, resume_lines, slow_quiesce_passed, withheld_notifications
 
 
 LOG = (b"EVENT=QUIESCE_RETURN cycle=1 return=true elapsed_awake_ms=5000\n"
@@ -12,6 +12,15 @@ LOG = (b"EVENT=QUIESCE_RETURN cycle=1 return=true elapsed_awake_ms=5000\n"
 
 
 class ProbeTests(unittest.TestCase):
+    def test_compressed_hiberfile_is_inconclusive(self):
+        evidence = {"resume": "OK", "hiberfil": "compressed.sys",
+                    "counts": {"secret": 0, "control": 1}}
+        self.assertEqual(hibernate_result(evidence, True), "INCONCLUSIVE")
+        evidence["dump"] = "ram.elf"
+        self.assertEqual(hibernate_result(evidence, True), "PASS")
+        evidence["counts"]["secret"] = 1
+        self.assertEqual(hibernate_result(evidence, True), "FAIL")
+
     def test_withheld(self):
         log = (b"EVENT=READY pid=10 last_sanitize=NONE\n"
                b"EVENT=OS_NOTIFY event=4 tid=1 delivered=0\n"

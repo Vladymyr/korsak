@@ -342,6 +342,19 @@ def power_events(out):
               out / "power-events.xml", allow_failure=True)
 
 
+def hibernate_result(result, valid):
+    if not valid or result.get("resume") != "OK":
+        return "FAIL"
+    if "dump" not in result:
+        return "INCONCLUSIVE"
+    counts = result.get("counts", {})
+    if counts.get("secret"):
+        return "FAIL"
+    if counts.get("secret") == 0 and counts.get("control", 0) > 0:
+        return "PASS"
+    return "INCONCLUSIVE"
+
+
 def s4(out):
     if not available("Hibernate", out):
         return {"result": "N/A", "reason": "S4 unavailable; see powercfg.txt"}
@@ -380,7 +393,7 @@ def s4(out):
             result["hiberfil"] = image.name
         except (OSError, subprocess.SubprocessError) as exc:
             result["hiberfil_error"] = str(exc)
-    if image.is_file():
+    if "dump" in result and image.is_file():
         result["counts"] = scan_image(image, probe.log)
     save(out / "w2.json", result)
 
@@ -389,14 +402,7 @@ def s4(out):
     contents = probe.wait_for(b"EVENT=RESUME_RETURN cycle=1")
     res, verified, valid = resume_lines(contents, 1)
     result.update(resume=res, verification=verified, timings=metrics(contents))
-    counts = result.get("counts", {})
-    confirmed = res == "OK" and valid
-    if confirmed and not counts.get("secret") and counts.get("control", 0) > 0:
-        result["result"] = "PASS"
-    elif confirmed and not counts.get("secret"):
-        result["result"] = "INCONCLUSIVE"
-    else:
-        result["result"] = "FAIL"
+    result["result"] = hibernate_result(result, valid)
     probe.stop()
     return result
 
