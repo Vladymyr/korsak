@@ -245,6 +245,10 @@ run_s1() {
 }
 
 run_s2() {
+    if ! vm_ssh "grep -E '(^|[[:space:]])hibernate=nocompress([[:space:]]|$)' /proc/cmdline" >/dev/null; then
+        record_result "S2" "INCONCLUSIVE" "hibernate=nocompress missing"
+        return
+    fi
     echo "=== [S2] Hibernate ==="
     enable_logind_debug
     local unit="korsak-probe-s2"
@@ -284,7 +288,7 @@ run_s2() {
     all_zero=$(extract_field "$RUN_DIR/s2.probe.log" "RESUME_ENTER" "all_zero")
     ctrl_ok=$(extract_field "$RUN_DIR/s2.probe.log" "RESUME_ENTER" "control_intact")
 
-    if [[ "$secret_cnt" == "0" && "$control_cnt" -gt 0 && "$boot_id_pre" == "$boot_id_post" && "$pid_pre" == "$pid_post" && "$res" == "OK" && "$all_zero" == "1" && "$ctrl_ok" == "1" && "$inhib_post" -ge 1 ]]; then
+    if [[ "$secret_cnt" == "0" && "$control_cnt" -ge 2000 && "$boot_id_pre" == "$boot_id_post" && "$pid_pre" == "$pid_post" && "$res" == "OK" && "$all_zero" == "1" && "$ctrl_ok" == "1" && "$inhib_post" -ge 1 ]]; then
         record_result "S2" "PASS" "swap_secret_hits=${secret_cnt} swap_control_hits=${control_cnt} pid=${pid_pre}==${pid_post} same_boot_id=1 hib_dmesg=${hib_exit} result=${res} all_zero=${all_zero} swap=${SWAP_DISK} log=$RUN_DIR/s2.probe.log"
     else
         record_result "S2" "FAIL" "swap_secret_hits=${secret_cnt} swap_control_hits=${control_cnt} pid=${pid_pre}/${pid_post} boot_id=${boot_id_pre}/${boot_id_post} hib_dmesg=${hib_exit} result=${res} all_zero=${all_zero} inhib_post=${inhib_post} log=$RUN_DIR/s2.probe.log"
