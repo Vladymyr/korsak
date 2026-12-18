@@ -188,6 +188,16 @@ def metrics(contents):
     } for (os_tid, entry, returned, blocks, wipe), (sec, usec, app_tid) in zip(ingress, app)]
 
 
+def withheld_notifications(contents):
+    ready = re.search(rb"EVENT=READY [^\r\n]* last_sanitize=NONE\b", contents)
+    if not ready:
+        return False
+    events = contents[ready.end():]
+    omitted = re.search(rb"EVENT=OS_NOTIFY event=4 [^\r\n]* delivered=0\b", events)
+    return bool(omitted and b"EVENT=POLL_SANITIZE last_sanitize=UNKNOWN" in events[omitted.end():]
+                and b"delivered=1" not in events)
+
+
 def resume_lines(contents, cycle, *, refuse=False):
     number = str(cycle).encode()
     result = re.search(rb"EVENT=RESUME_ENTER cycle=" + number + rb" result=(\w+)", contents)
@@ -263,7 +273,8 @@ def s3(out, scenario):
             elif scenario == "w5":
                 passed = exists and not wiped and res == "FAILED" and valid
             elif scenario == "w6":
-                passed = (exists and not wiped and b"EVENT=ERROR" not in contents and
+                passed = (exists and not wiped and withheld_notifications(contents)
+                          and b"EVENT=ERROR" not in contents and
                           b"EVENT=QUIESCE_ENTER" not in contents and
                           b"EVENT=RESUME_ENTER" not in contents)
             else:

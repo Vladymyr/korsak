@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from control import vm_running
-from scenarios import resume_lines, slow_quiesce_passed
+from scenarios import resume_lines, slow_quiesce_passed, withheld_notifications
 
 
 LOG = (b"EVENT=QUIESCE_RETURN cycle=1 return=true elapsed_awake_ms=5000\n"
@@ -12,6 +12,15 @@ LOG = (b"EVENT=QUIESCE_RETURN cycle=1 return=true elapsed_awake_ms=5000\n"
 
 
 class ProbeTests(unittest.TestCase):
+    def test_withheld(self):
+        log = (b"EVENT=READY pid=10 last_sanitize=NONE\n"
+               b"EVENT=OS_NOTIFY event=4 tid=1 delivered=0\n"
+               b"EVENT=POLL_SANITIZE last_sanitize=UNKNOWN\n")
+        self.assertTrue(withheld_notifications(log))
+        for bad in (log.replace(b"NONE", b"UNKNOWN"), log.replace(b"delivered=0", b"delivered=1"),
+                    log.replace(b"event=4", b"event=7")):
+            self.assertFalse(withheld_notifications(bad))
+
     def test_stale_pid(self):
         pidfile = Mock()
         pidfile.read_text.return_value = "1234"

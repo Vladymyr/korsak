@@ -170,6 +170,8 @@ py="$HOME/korsak-vms/hiberfil-venv/bin/python"
 "$py" -m pip install dissect.hypervisor dissect.volume dissect.ntfs dissect.util xpress-lz77
 ```
 
+W6 requires a NONE baseline, withheld suspend delivery and a later UNKNOWN poll.
+
 Server 2022 (the verifier shuts down the guest on exit; if W2 misses the COM1
 pause, its fallback tries raw hiberfile extraction with `sfdisk` and
 `ntfscat`):
