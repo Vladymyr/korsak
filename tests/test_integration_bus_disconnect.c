@@ -10,6 +10,32 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 
+static bool stale_owner;
+int __real_sd_bus_add_match_async(sd_bus*, sd_bus_slot**, const char*,
+                                  sd_bus_message_handler_t,
+                                  sd_bus_message_handler_t, void*);
+__attribute__((used)) int __wrap_sd_bus_add_match_async(
+    sd_bus* bus, sd_bus_slot** slot, const char* match,
+    sd_bus_message_handler_t callback, sd_bus_message_handler_t installed,
+    void* user) {
+  if (stale_owner && strstr(match, "NameOwnerChanged")) {
+    /* The name appeared during match setup but vanished before the lookup. */
+    sd_bus_message* msg = NULL;
+    TEST_ASSERT(sd_bus_message_new_signal(bus, &msg, "/org/freedesktop/DBus",
+                                          "org.freedesktop.DBus",
+                                          "NameOwnerChanged") >= 0);
+    TEST_ASSERT(sd_bus_message_set_sender(msg, "org.freedesktop.DBus") >= 0);
+    TEST_ASSERT(sd_bus_message_append(msg, "sss", "org.freedesktop.login1", "",
+                                      ":1.42") >= 0);
+    TEST_ASSERT(sd_bus_message_seal(msg, 1, 0) >= 0);
+    TEST_ASSERT(sd_bus_message_rewind(msg, true) >= 0);
+    TEST_ASSERT(callback(msg, user, NULL) == 0);
+    sd_bus_message_unref(msg);
+  }
+  return __real_sd_bus_add_match_async(bus, slot, match, callback, installed,
+                                       user);
+}
+
 static atomic_bool fail_lookup;
 static _Atomic uint64_t failed_at;
 
@@ -17,6 +43,9 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
     sd_bus* bus, const char* destination, const char* path,
     const char* interface, const char* member, sd_bus_error* error,
     sd_bus_message** reply, const char* types, ...) {
+  if (stale_owner && !strcmp(member, "GetNameOwner"))
+    return sd_bus_error_set_const(error, SD_BUS_ERROR_NAME_HAS_NO_OWNER,
+                                  "Gone");
   if (strcmp(member, "GetNameOwner") == 0 &&
       atomic_exchange(&fail_lookup, false)) {
     atomic_store(&failed_at, test_now_ns());
@@ -182,7 +211,29 @@ static void test_bus_disconnect_mid_cycle(void) {
   TEST_ASSERT(pthread_mutex_destroy(&s.mu) == 0);
 }
 
+int __real_sd_bus_get_property_trivial(sd_bus*, const char*, const char*,
+                                       const char*, const char*, sd_bus_error*,
+                                       char, void*);
+__attribute__((used)) int __wrap_sd_bus_get_property_trivial(
+    sd_bus* bus, const char* destination, const char* path,
+    const char* interface, const char* member, sd_bus_error* error, char type,
+    void* value) {
+  TEST_ASSERT(!stale_owner);
+  return __real_sd_bus_get_property_trivial(bus, destination, path, interface,
+                                            member, error, type, value);
+}
+
+static void test_vanished_owner(void) {
+  stale_owner = true;
+  korsak_config cfg = {.on_quiesce = on_quiesce, .on_resume = on_resume};
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT(!(korsak_capabilities() & KORSAK_CAP_POWER_EVENTS));
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  stale_owner = false;
+}
+
 int main(void) {
+  test_run("vanished_owner", test_vanished_owner);
   test_run("bus_disconnect_mid_cycle", test_bus_disconnect_mid_cycle);
   return 0;
 }

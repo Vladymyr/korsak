@@ -62,7 +62,8 @@ add_test(NAME test_integration_owner_awake COMMAND "${PROJECT_SOURCE_DIR}/script
         ENVIRONMENT "KORSAK_RESTART_AWAKE=1;KORSAK_MOCK_COMMAND_TIMEOUT=25s")
 korsak_add_integration_test(test_integration_mock_killed    test_integration_mock_killed.c)
 korsak_add_integration_test(test_integration_bus_disconnect test_integration_bus_disconnect.c)
-target_link_options(test_integration_bus_disconnect PRIVATE LINKER:--wrap=sd_bus_call_method)
+target_link_options(test_integration_bus_disconnect PRIVATE LINKER:--wrap=sd_bus_call_method
+        LINKER:--wrap=sd_bus_add_match_async LINKER:--wrap=sd_bus_get_property_trivial)
 korsak_add_integration_test(test_integration_clock          test_integration_clock.c)
 target_link_options(test_integration_clock PRIVATE LINKER:--wrap=clock_gettime
     LINKER:--wrap=sd_bus_get_property_trivial)

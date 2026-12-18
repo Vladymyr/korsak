@@ -47,6 +47,7 @@ static bool resolve_owner(struct logind* logind) {
   const char* owner;
   int rc = sd_bus_call_method(logind->bus, DBUS_NAME, DBUS_PATH, DBUS_NAME,
                               "GetNameOwner", &error, &reply, "s", LOGIN_NAME);
+  logind->owner[0] = 0;
   bool resolved =
       rc < 0 ? sd_bus_error_has_name(&error, SD_BUS_ERROR_NAME_HAS_NO_OWNER) > 0
              : sd_bus_message_has_signature(reply, "s") > 0 &&
