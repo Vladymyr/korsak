@@ -16,7 +16,7 @@ encryption and the application's own handling of secrets. [Exact security guaran
 
 ## Power notifications
 
-Linux requires libsystemd at link time and system-bus access for native power
+Linux requires libsystemd 246 or later at link time and system-bus access for native power
 events. Flatpak, Snap, containers or local polkit rules can deny the bus or
 delay inhibitor. Windows requires Windows 10+ or Server 2016+ and PowrProf
 (`PowerRegisterSuspendResumeNotification`); it has no suspend-delay inhibitor

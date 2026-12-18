@@ -15,7 +15,7 @@ that finishes before sleep. [Security guarantee](docs/DESIGN.md#security-guarant
 Build from the repository root with a C11 compiler and CMake 3.16 or later.
 Korsak has no macOS backend.
 
-On Linux, install pthreads, pkg-config and the libsystemd development headers
+On Linux, install pthreads, pkg-config and development headers for libsystemd 246 or later
 (`libsystemd-dev` on Ubuntu).
 
 ```sh
