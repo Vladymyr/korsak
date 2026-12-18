@@ -42,7 +42,8 @@ static BOOL WINAPI pin(DWORD flags, LPCSTR name, HMODULE* module) {
 BOOL(WINAPI* __wrap___imp_GetModuleHandleExA)(DWORD, LPCSTR, HMODULE*) = pin;
 static ULONGLONG g_added_sleep_ms;
 /* Shutdown must wipe this before it stops the backend. */
-static const unsigned char* g_wiped_before_unregister;
+static const volatile unsigned char* g_wiped_before_unregister;
+static HANDLE inspected;
 
 static void send_event(struct notification notification, ULONG event) {
   CHECK(notification.callback(notification.context, event, NULL) ==
@@ -67,6 +68,8 @@ DWORD WINAPI
 __wrap_PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY registration) {
   CHECK(registration == &g_notification);
   if (fail_unregister) return ERROR_ACCESS_DENIED;
+  if (inspected)
+    CHECK(WaitForSingleObject(inspected, WAIT_MS) == WAIT_OBJECT_0);
   for (size_t i = 0; g_wiped_before_unregister && i < BLOCK_SIZE; ++i) {
     CHECK(g_wiped_before_unregister[i] == 0);
   }
@@ -166,6 +169,11 @@ static void on_resume(void* user, korsak_sanitize_result result) {
 static unsigned WINAPI suspend_worker(void* arg) {
   (void)arg;
   send_event(g_notification, PBT_APMSUSPEND);
+  if (inspected) {
+    for (size_t i = 0; i < BLOCK_SIZE; i++)
+      CHECK(g_wiped_before_unregister[i] == 0);
+    CHECK(SetEvent(inspected));
+  }
   return 0;
 }
 
@@ -472,9 +480,13 @@ int main(void) {
 
   struct notification stale = g_notification;
   state.accept = false; /* the refused wipe falls to shutdown */
+  inspected = CreateEventW(NULL, TRUE, FALSE, NULL);
+  CHECK(inspected);
   g_wiped_before_unregister = block;
   verify_shutdown_during_quiesce(&state);
   g_wiped_before_unregister = NULL;
+  CHECK(CloseHandle(inspected));
+  inspected = NULL;
   state.accept = true;
   CHECK(state.quiesces == 4 && state.resumes == 5);
   send_event(stale, PBT_APMRESUMEAUTOMATIC);

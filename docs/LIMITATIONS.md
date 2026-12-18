@@ -107,13 +107,17 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
 - Reconstructing erased secrets belongs to the application and may require
   reauthentication. Keep workers paused until their keys are ready.
 - Callbacks must return normally. Shutdown stops new callbacks, waits for
-  admitted callbacks and discards outstanding holds. A resume callback already
+  admitted callbacks and discards outstanding holds. A resume or capability callback already
   admitted can finish allocating while shutdown waits.
 - On Linux, a child forked from an initialized process cannot use Korsak or
   retain the parent's inhibitor. The child sees zero-filled managed pages via
   `MADV_WIPEONFORK` or the `pthread_atfork` fallback. This guarantee excludes
   calls that skip the handlers, including glibc `_Fork()`, `syscall(SYS_fork)`,
   raw `clone` and `vfork`.
+- A Linux plugin linking the static archive must arrange its own
+  `-Wl,-z,nodelete,-z,now` or equivalent lifetime and binding guarantees.
+  Unloading a running plugin can unmap the power thread's code and state.
+  Resolve calls from fork handlers before a fork.
 - On Windows, setup pins the containing module before notification registration.
   It stays pinned until process exit even if registration subsequently fails
   and init returns an error. Unsupported memory or platform requirements
