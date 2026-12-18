@@ -27,12 +27,16 @@ record_result() {
     fi
 }
 
+rtc_original=""
 cleanup_guest_overrides() {
     if vm_is_running && ! vm_ssh true >/dev/null 2>&1; then
         vm_qmp wakeup >/dev/null 2>&1 || true
         wait_for_ssh 60 || true
     fi
     if vm_is_running && vm_ssh true >/dev/null 2>&1; then
+        if [[ -n "$rtc_original" ]]; then
+            vm_ssh "echo '$rtc_original' | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup" || true
+        fi
         vm_ssh "sudo rm -f /etc/systemd/logind.conf.d/zz-korsak-test.conf /etc/systemd/sleep.conf.d/zz-korsak-s7.conf && sudo systemctl restart systemd-logind" >/dev/null 2>&1 || true
     fi
 }
@@ -471,6 +475,8 @@ run_s7() {
     # Disable QEMU rtc_cmos (00:04) wakeup during S7 because its 1-second
     # truncation can wake slightly before CLOCK_BOOTTIME_ALARM expires; we
     # instead trigger the wake via QMP once HibernateDelaySec=5s has elapsed.
+    rtc_original=$(vm_ssh "cat /sys/bus/pnp/devices/00:04/power/wakeup")
+    [[ "$rtc_original" == enabled || "$rtc_original" == disabled ]]
     vm_ssh "echo disabled | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup >/dev/null && sudo mkdir -p /etc/systemd/sleep.conf.d && printf '[Sleep]\nHibernateDelaySec=5s\n' | sudo tee /etc/systemd/sleep.conf.d/zz-korsak-s7.conf >/dev/null"
 
     local unit="korsak-probe-s7"
@@ -507,7 +513,7 @@ run_s7() {
     if ! wait_for_vm_exit 90; then
         echo "  WARNING: Guest did not hibernate/poweroff after S3 wakeup" >&2
         wait_for_ssh 60 || true
-        vm_ssh "sudo rm -f /etc/systemd/sleep.conf.d/zz-korsak-s7.conf; echo enabled | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup >/dev/null" >/dev/null 2>&1 || true
+        vm_ssh "sudo rm -f /etc/systemd/sleep.conf.d/zz-korsak-s7.conf; echo '$rtc_original' | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup >/dev/null" >/dev/null 2>&1 || true
         fetch_probe_log "$unit" "$RUN_DIR/s7.probe.log" || true
         fetch_logind_journal "$t0" "$RUN_DIR/s7.logind.json" "$RUN_DIR/s7.logind.txt" || true
         stop_probe "$unit"
@@ -530,7 +536,7 @@ run_s7() {
     fetch_probe_log "$unit" "$RUN_DIR/s7.probe.log"
     fetch_logind_journal "$t0" "$RUN_DIR/s7.logind.json" "$RUN_DIR/s7.logind.txt"
     python3 "$SCRIPT_DIR/parse_timings.py" "$RUN_DIR/s7.probe.log" "$RUN_DIR/s7.logind.json" > "$RUN_DIR/s7.timings.json"
-    vm_ssh "sudo rm -f /etc/systemd/sleep.conf.d/zz-korsak-s7.conf; echo enabled | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup >/dev/null"
+    vm_ssh "sudo rm -f /etc/systemd/sleep.conf.d/zz-korsak-s7.conf; echo '$rtc_original' | sudo tee /sys/bus/pnp/devices/00:04/power/wakeup >/dev/null"
     stop_probe "$unit"
 
     local res all_zero q_cnt r_cnt
