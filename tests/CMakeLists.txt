@@ -79,9 +79,13 @@ korsak_add_integration_test(test_integration_notify         test_integration_not
 target_link_options(test_integration_notify PRIVATE LINKER:--wrap=close LINKER:--wrap=clock_gettime
     LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)
 
-if(CMAKE_READELF)
-    add_test(NAME test_shared_binding COMMAND "${CMAKE_READELF}" -d $<TARGET_FILE:korsak_shared>)
+if(TARGET korsak_shared)
+    find_program(KORSAK_READELF NAMES readelf llvm-readelf)
+    if(NOT KORSAK_READELF)
+        message(FATAL_ERROR "Shared library tests require readelf")
+    endif()
+    add_test(NAME test_shared_binding COMMAND "${KORSAK_READELF}" -d $<TARGET_FILE:korsak_shared>)
     set_tests_properties(test_shared_binding PROPERTIES
         LABELS "unit"
-        PASS_REGULAR_EXPRESSION "BIND_NOW|FLAGS_1[^\n]*NOW")
+        PASS_REGULAR_EXPRESSION "FLAGS_1[^\n]*NOW[^\n]*NODELETE|FLAGS_1[^\n]*NODELETE[^\n]*NOW")
 endif()
