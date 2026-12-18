@@ -16,6 +16,7 @@ struct state {
   pthread_cond_t cv;
   int quiesce_calls;
   int resume_calls;
+  int reports;
   korsak_sanitize_result last_res;
 };
 
@@ -34,6 +35,15 @@ static void on_resume(void* user, korsak_sanitize_result res) {
   pthread_mutex_lock(&s->mu);
   s->resume_calls++;
   s->last_res = res;
+  pthread_cond_broadcast(&s->cv);
+  pthread_mutex_unlock(&s->mu);
+}
+
+static void changed(void* user, uint32_t caps) {
+  struct state* s = user;
+  pthread_mutex_lock(&s->mu);
+  TEST_ASSERT(s->resume_calls == 1 && !(caps & KORSAK_CAP_POWER_EVENTS));
+  s->reports++;
   pthread_cond_broadcast(&s->cv);
   pthread_mutex_unlock(&s->mu);
 }
@@ -58,6 +68,7 @@ static void test_mock_killed_mid_cycle(void) {
   cfg.on_quiesce = on_quiesce;
   cfg.on_resume = on_resume;
   cfg.user = &s;
+  cfg.on_caps_change = changed;
   cfg.required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY;
 
   TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
@@ -90,11 +101,12 @@ static void test_mock_killed_mid_cycle(void) {
   /* Korsak must call on_resume(KORSAK_SANITIZE_UNKNOWN) and clear caps. */
   pthread_mutex_lock(&s.mu);
   dl = test_deadline_monotonic(5000u);
-  while (s.resume_calls < 1) {
+  while (s.resume_calls < 1 || s.reports < 1) {
     TEST_ASSERT_MSG(
         pthread_cond_timedwait(&s.cv, &s.mu, &dl) == 0,
         "timed out waiting for on_resume(UNKNOWN) after mock killed");
   }
+  TEST_ASSERT(s.reports == 1);
   korsak_sanitize_result res = s.last_res;
   pthread_mutex_unlock(&s.mu);
 
