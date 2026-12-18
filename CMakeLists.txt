@@ -92,7 +92,7 @@ else()
             target_compile_definitions(${target} PRIVATE KORSAK_HAVE_EXPLICIT_BZERO)
         endif()
     endforeach()
-    target_link_options(korsak_shared PRIVATE LINKER:-z,nodelete LINKER:-z,now LINKER:--no-undefined)
+    target_link_options(korsak_shared PRIVATE LINKER:-z,nodelete LINKER:-z,now LINKER:-z,relro LINKER:--no-undefined)
     # The soname changes only with the major version, which an ABI break bumps.
     set_target_properties(korsak_shared PROPERTIES
         VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
