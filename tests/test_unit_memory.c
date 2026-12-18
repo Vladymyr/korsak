@@ -153,7 +153,7 @@ static void test_free_invalid_and_double(void) {
 struct smaps_info {
   bool found;
   unsigned long locked_kb;
-  bool has_dd_flag;
+  bool has_dd_flag, wipe;
 };
 
 static bool line_has_token(const char* s, const char* tok) {
@@ -206,6 +206,7 @@ static struct smaps_info inspect_smaps_for_addr(uintptr_t addr) {
         info.locked_kb = kb;
       }
     } else if (strncmp(line, "VmFlags:", 8u) == 0) {
+      info.wipe = line_has_token(line + 8, "wf");
       if (line_has_token(line + 8, "dd")) {
         info.has_dd_flag = true;
       }
@@ -244,6 +245,9 @@ static void test_smaps_locked_and_nodump(void) {
   printf(
       "  [NOTE] skipping Locked: kB check under sanitizer (libsanitizer stubs "
       "mlock)\n");
+#endif
+#ifdef MADV_WIPEONFORK
+  if (madvise(p, alloc_sz, MADV_WIPEONFORK) == 0) TEST_ASSERT(info.wipe);
 #endif
   TEST_ASSERT_MSG(info.has_dd_flag,
                   "VmFlags missing 'dd' (MADV_DONTDUMP) for %p", p);
@@ -383,11 +387,30 @@ static void test_rlimit_memlock_exhaustion(void) {
 #endif
 }
 
+enum injection { NORMAL, DENY_DUMP, SUSPEND, RESTART };
+static enum injection action;
+static void* rejected;
 static bool reject_wipe;
 static bool reject_discard;
 
 int __real_madvise(void*, size_t, int);
 __attribute__((used)) int __wrap_madvise(void* addr, size_t len, int advice) {
+  if (advice == MADV_DONTDUMP && action != NORMAL) {
+    enum injection current = action;
+    action = NORMAL;
+    rejected = addr;
+    if (current == DENY_DUMP) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (current == SUSPEND) {
+      TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+    } else {
+      korsak_config cfg = make_cfg();
+      TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+      TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+    }
+  }
 #ifdef MADV_WIPEONFORK
   if (reject_wipe && advice == MADV_WIPEONFORK) {
     errno = EINVAL;
@@ -555,6 +578,22 @@ static void test_concurrent_alloc_free_stress(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+static void test_mapping_rollback(void) {
+  korsak_config cfg = make_cfg();
+  const korsak_status errors[] = {KORSAK_OK, KORSAK_ERR_NODUMP,
+                                  KORSAK_ERR_SUSPENDING, KORSAK_ERR_STATE};
+  for (enum injection mode = DENY_DUMP; mode <= RESTART; mode++) {
+    TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+    action = mode;
+    void* out;
+    TEST_ASSERT_STATUS(korsak_alloc(64, &out), errors[mode]);
+    TEST_ASSERT(action == NORMAL && out == NULL);
+    if (!running_under_valgrind())
+      TEST_ASSERT(!inspect_smaps_for_addr((uintptr_t)rejected).found);
+    TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  }
+}
+
 int main(void) {
   test_run("rlimit_memlock_exhaustion", test_rlimit_memlock_exhaustion);
   test_run("alloc_edge_cases_and_properties",
@@ -562,6 +601,7 @@ int main(void) {
   test_run("free_invalid_and_double", test_free_invalid_and_double);
   test_run("smaps_locked_and_nodump", test_smaps_locked_and_nodump);
   test_run("fork_child_returns_err_state", test_fork_child_returns_err_state);
+  test_run("mapping_rollback", test_mapping_rollback);
   test_run("fork_after_shutdown", test_fork_after_shutdown);
   test_run("concurrent_alloc_free_stress", test_concurrent_alloc_free_stress);
   return 0;
