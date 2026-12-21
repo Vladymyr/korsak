@@ -104,7 +104,9 @@ an observed suspend only after the clock shows more than 50 ms asleep since that
 suspend. It compares a lower bound of sleep time now with an upper bound taken
 at suspend, so preemption between clock reads cannot fake sleep. A stale
 user-presence event from an earlier wake therefore cannot end the next suspend
-unless the clocks show real sleep. Registration pins the containing module with
+unless the clocks show real sleep. Init loads `PowrProf.dll` from System32 at run
+time because the DLL can be absent from KnownDLLs. If the load fails,
+`KORSAK_CAP_POWER_EVENTS` stays clear. Registration pins the containing module with
 `GetModuleHandleExA` (`GET_MODULE_HANDLE_EX_FLAG_PIN`) (D10). An aborted suspend
 with no wake notification could leave allocation closed. This path remains
 unverified. Windows capabilities do not change after init, so `on_caps_change`

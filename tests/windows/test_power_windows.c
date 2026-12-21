@@ -27,7 +27,7 @@ struct notification {
 static struct notification g_notification;
 static bool g_suspend_on_register;
 static bool g_registration_fails;
-static bool fail_unregister, fail_pin, fail_lock;
+static bool fail_unregister, fail_pin, fail_lock, fail_load;
 static unsigned pins;
 extern BOOL(WINAPI* __real___imp_VirtualLock)(LPVOID, SIZE_T);
 static BOOL WINAPI lock_pages(LPVOID addr, SIZE_T size) {
@@ -50,8 +50,8 @@ static void send_event(struct notification notification, ULONG event) {
         ERROR_SUCCESS);
 }
 
-DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
-    DWORD flags, HANDLE recipient, PHPOWERNOTIFY registration) {
+static DWORD WINAPI register_notification(DWORD flags, HANDLE recipient,
+                                          PHPOWERNOTIFY registration) {
   CHECK(flags == callback_flag);
   if (g_registration_fails) {
     return ERROR_ACCESS_DENIED;
@@ -64,8 +64,7 @@ DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
   return ERROR_SUCCESS;
 }
 
-DWORD WINAPI
-__wrap_PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY registration) {
+static DWORD WINAPI unregister_notification(HPOWERNOTIFY registration) {
   CHECK(registration == &g_notification);
   if (fail_unregister) return ERROR_ACCESS_DENIED;
   if (inspected)
@@ -78,10 +77,29 @@ __wrap_PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY registration) {
   return ERROR_SUCCESS;
 }
 
-DWORD(WINAPI* __wrap___imp_PowerRegisterSuspendResumeNotification)
-(DWORD, HANDLE, PHPOWERNOTIFY) = __wrap_PowerRegisterSuspendResumeNotification;
-DWORD(WINAPI* __wrap___imp_PowerUnregisterSuspendResumeNotification)
-(HPOWERNOTIFY) = __wrap_PowerUnregisterSuspendResumeNotification;
+/* PowrProf must come from System32, never from the executable's directory. */
+extern HMODULE(WINAPI* __real___imp_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD);
+static HMODULE WINAPI load_library(LPCWSTR name, HANDLE file, DWORD flags) {
+  CHECK(flags == LOAD_LIBRARY_SEARCH_SYSTEM32);
+  return fail_load ? NULL : __real___imp_LoadLibraryExW(name, file, flags);
+}
+HMODULE(WINAPI* __wrap___imp_LoadLibraryExW)
+(LPCWSTR, HANDLE, DWORD) = load_library;
+
+extern FARPROC(WINAPI* __real___imp_GetProcAddress)(HMODULE, LPCSTR);
+static FARPROC WINAPI resolve(HMODULE module, LPCSTR name) {
+  FARPROC proc = __real___imp_GetProcAddress(module, name);
+  if (strcmp(name, "PowerRegisterSuspendResumeNotification") == 0) {
+    CHECK(proc);
+    return (FARPROC)(void (*)(void))register_notification;
+  }
+  if (strcmp(name, "PowerUnregisterSuspendResumeNotification") == 0) {
+    CHECK(proc);
+    return (FARPROC)(void (*)(void))unregister_notification;
+  }
+  return proc;
+}
+FARPROC(WINAPI* __wrap___imp_GetProcAddress)(HMODULE, LPCSTR) = resolve;
 
 /* Simulated awake time advances both clocks. g_preempt_reads makes that many
  * following biased reads each lose PREEMPT_MS to preemption right after the
@@ -420,6 +438,9 @@ int main(void) {
   fail_lock = true;
   CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED && pins == 0);
   fail_lock = false;
+  fail_load = true;
+  CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED && pins == 0);
+  fail_load = false;
   fail_pin = true;
   CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED && pins == 1);
   fail_pin = false;

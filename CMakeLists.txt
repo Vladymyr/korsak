@@ -71,13 +71,6 @@ endfunction()
 
 if(WIN32)
     set(korsak_sources src/core.c src/memory_windows.c src/power_windows.c)
-    set(korsak_dependencies powrprof)
-    if(MSVC)
-        # -lkorsak selects the static korsak.lib, not korsak_import.lib.
-        set(korsak_pc_libs_extra " -lpowrprof")
-    else()
-        set(korsak_pc_libs_private "-lpowrprof")
-    endif()
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd>=246)

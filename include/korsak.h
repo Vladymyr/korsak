@@ -165,7 +165,8 @@ typedef struct korsak_config {
  * Concurrent or repeated init returns KORSAK_ERR_STATE without changing
  * the existing instance. Reinitialize after
  * shutdown. Init can succeed without monitoring unless required_caps demands
- * it. On Windows, setting up monitoring pins the containing module until exit.
+ * it. On Windows, setting up monitoring loads PowrProf.dll from System32 and
+ * pins the containing module until exit. Do not call init from DllMain.
  * On Linux, a child forked during an active instance or its startup or
  * teardown cannot use that instance or initialize a new one. It inherits
  * no delay hold. A child forked while Korsak is fully shut down may init. */

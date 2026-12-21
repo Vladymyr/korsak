@@ -32,8 +32,8 @@ static void(WINAPI* query_interrupt_time)(PULONGLONG);
 static volatile LONG notification_seq;
 static KORSAK_THREAD_LOCAL struct wipe_trace* active_trace;
 
-extern DWORD(WINAPI* __real___imp_PowerRegisterSuspendResumeNotification)(
-    DWORD, HANDLE, PHPOWERNOTIFY);
+static DWORD(WINAPI* real_register)(DWORD, HANDLE, PHPOWERNOTIFY);
+extern FARPROC(WINAPI* __real___imp_GetProcAddress)(HMODULE, LPCSTR);
 extern void __real_korsak_mem_zero(const struct korsak_block*);
 
 static uint64_t unix_usec(void) {
@@ -159,8 +159,8 @@ static void open_serial(void) {
   }
 }
 
-DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
-    DWORD flags, HANDLE recipient, PHPOWERNOTIFY registration) {
+static DWORD WINAPI trace_register(DWORD flags, HANDLE recipient,
+                                   PHPOWERNOTIFY registration) {
   QueryPerformanceFrequency(&counter_frequency);
   omit_power_delivery =
       GetEnvironmentVariableW(L"KORSAK_TRACE_DROP", NULL, 0) != 0;
@@ -186,9 +186,15 @@ DWORD WINAPI __wrap_PowerRegisterSuspendResumeNotification(
   memcpy(&original, recipient, sizeof(original));
   struct subscription trace = {.callback = trace_notification,
                                .context = &original};
-  return __real___imp_PowerRegisterSuspendResumeNotification(flags, &trace,
-                                                             registration);
+  return real_register(flags, &trace, registration);
 }
 
-DWORD(WINAPI* __wrap___imp_PowerRegisterSuspendResumeNotification)
-(DWORD, HANDLE, PHPOWERNOTIFY) = __wrap_PowerRegisterSuspendResumeNotification;
+static FARPROC WINAPI trace_resolve(HMODULE module, LPCSTR name) {
+  FARPROC proc = __real___imp_GetProcAddress(module, name);
+  if (proc && strcmp(name, "PowerRegisterSuspendResumeNotification") == 0) {
+    memcpy(&real_register, &proc, sizeof(real_register));
+    return (FARPROC)(void (*)(void))trace_register;
+  }
+  return proc;
+}
+FARPROC(WINAPI* __wrap___imp_GetProcAddress)(HMODULE, LPCSTR) = trace_resolve;

@@ -11,8 +11,7 @@ x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshad
     -static -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN \
     -I"$repo/include" -I"$repo/src" "$repo/tests/windows/korsak_winprobe.c" \
     "$repo/vm/windows/probe_trace.c" "$build/libkorsak.a" \
-    -Wl,--wrap=PowerRegisterSuspendResumeNotification,--wrap=__imp_PowerRegisterSuspendResumeNotification \
-    -Wl,--wrap=korsak_mem_zero \
+    -Wl,--wrap=__imp_GetProcAddress,--wrap=korsak_mem_zero \
     -lpowrprof -lbcrypt -o "$build/korsak_winprobe_trace.exe"
 x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror \
     -static -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN "$repo/vm/windows/suspend.c" \

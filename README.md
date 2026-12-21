@@ -26,8 +26,8 @@ cmake --install build --prefix "$HOME/.local"
 
 Windows 10 or later and Windows Server 2016 or later build natively with
 MinGW-w64 GCC from MSYS2 UCRT64, or with MSVC from Visual Studio 2022 and CMake
-3.21 or later. The Windows backend links PowrProf. For MinGW, in the MSYS2
-UCRT64 shell:
+3.21 or later. At run time, Korsak loads `PowrProf.dll` from System32. For
+MinGW, in the MSYS2 UCRT64 shell:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -45,8 +45,7 @@ cmake --install build-msvc --config Release --prefix install
 
 The install contains `include/korsak.h`, these libraries, and `korsak.pc` in
 the library directory's `pkgconfig` subdirectory. On Windows the DLL goes to
-`bin/`, and `korsak.pc` lists `-lpowrprof` in `Libs.private` for MinGW and
-in `Libs` for MSVC. On MSVC, `-lkorsak` selects the static library when built.
+`bin/`. On MSVC, `-lkorsak` selects the static library when built.
 For a shared-only MSVC build, use `korsak_import.lib` instead of `-lkorsak`.
 
 | Toolchain | Static library | Shared library | Import library |

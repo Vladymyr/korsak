@@ -22,6 +22,8 @@ enum { SLEEP_BIAS_THRESHOLD_USEC = 50000 };
  * on this lock. The registration handle itself belongs to init/shutdown. */
 static korsak_mutex g_dispatch = KORSAK_MUTEX_INIT;
 static HPOWERNOTIFY g_registration;
+static DWORD(WINAPI* g_register)(DWORD, HANDLE, PHPOWERNOTIFY);
+static DWORD(WINAPI* g_unregister)(HPOWERNOTIFY);
 static uintptr_t g_next_cookie = 1;
 static uintptr_t g_active_cookie;
 static ULONG g_resume_event;
@@ -119,9 +121,35 @@ static ULONG CALLBACK power_callback(void* context, ULONG event,
   return ERROR_SUCCESS;
 }
 
+/* PowrProf can be absent from KnownDLLs. A normal import would then load a copy
+ * planted beside the executable. Keep the library loaded: callbacks can still
+ * be returning through it after unregistration. */
+static bool load_powrprof(void) {
+  if (g_register) {
+    return true;
+  }
+  HMODULE library =
+      LoadLibraryExW(L"powrprof.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!library) {
+    return false;
+  }
+  FARPROC register_proc =
+      GetProcAddress(library, "PowerRegisterSuspendResumeNotification");
+  FARPROC unregister_proc =
+      GetProcAddress(library, "PowerUnregisterSuspendResumeNotification");
+  if (!register_proc || !unregister_proc) {
+    FreeLibrary(library);
+    return false;
+  }
+  /* The void (*)(void) step avoids GCC's -Wcast-function-type. */
+  g_unregister = (DWORD(WINAPI*)(HPOWERNOTIFY))(void (*)(void))unregister_proc;
+  g_register = (DWORD(WINAPI*)(DWORD, HANDLE, PHPOWERNOTIFY))(
+      void (*)(void))register_proc;
+  return true;
+}
+
 static bool unregister_notification(void) {
-  if (g_registration && PowerUnregisterSuspendResumeNotification(
-                            g_registration) != ERROR_SUCCESS) {
+  if (g_registration && g_unregister(g_registration) != ERROR_SUCCESS) {
     return false;
   }
   g_registration = NULL;
@@ -133,7 +161,7 @@ bool korsak_power_start(void) {
    * thunk that has not acquired g_dispatch yet, even if its registration
    * no longer admits application callbacks. */
   HMODULE module;
-  if (!unregister_notification() ||
+  if (!load_powrprof() || !unregister_notification() ||
       !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                               GET_MODULE_HANDLE_EX_FLAG_PIN,
                           (LPCSTR)&g_dispatch, &module)) {
@@ -153,9 +181,8 @@ bool korsak_power_start(void) {
   DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS subscription = {
       .Callback = power_callback, .Context = (void*)g_next_cookie};
   HPOWERNOTIFY registration;
-  if (PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK,
-                                             &subscription,
-                                             &registration) == ERROR_SUCCESS) {
+  if (g_register(DEVICE_NOTIFY_CALLBACK, &subscription, &registration) ==
+      ERROR_SUCCESS) {
     g_registration = registration;
     korsak_power_set_events(true);
   } else {

@@ -31,10 +31,7 @@ if(TARGET korsak_static AND MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_link_libraries(test_power_windows PRIVATE korsak_static)
     target_compile_options(test_power_windows PRIVATE -fno-lto)
     target_link_options(test_power_windows PRIVATE
-        LINKER:--wrap=PowerRegisterSuspendResumeNotification
-        LINKER:--wrap=PowerUnregisterSuspendResumeNotification
-        LINKER:--wrap=__imp_PowerRegisterSuspendResumeNotification
-        LINKER:--wrap=__imp_PowerUnregisterSuspendResumeNotification
+        LINKER:--wrap=__imp_LoadLibraryExW LINKER:--wrap=__imp_GetProcAddress
         LINKER:--wrap=__imp_VirtualLock LINKER:--wrap=__imp_GetModuleHandleExA
         LINKER:--wrap=__imp_GetTickCount64
         LINKER:--wrap=__imp_QueryUnbiasedInterruptTime)
