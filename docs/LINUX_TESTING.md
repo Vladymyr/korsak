@@ -8,7 +8,7 @@ the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 
 ## Results
 
-The [guest tests](#run-the-guest-tests) ran on 2026-12-21 with 1.2.1.
+The [guest tests](#run-the-guest-tests) ran on 2026-12-21 with 1.2.2.
 The [hardware tests](#run-the-hardware-tests) ran on one physical machine
 on 2026-12-06 with 1.0.1.
 
@@ -16,23 +16,23 @@ on 2026-12-06 with 1.0.1.
 
 | Scenario | Secret / control hits | Probe or OS observation |
 | --- | --- | --- |
-| S1, suspend | 0 / 2,105 in RAM | `OK`, managed buffers zero, control intact, inhibitor reacquired. |
-| S2, hibernate | 0 / 2,112 in swap | Same boot ID and probe PID after resume from disk. `OK`, buffers zero, inhibitor reacquired. |
+| S1, suspend | 0 / 2,098 in RAM | `OK`, managed buffers zero, control intact, inhibitor reacquired. |
+| S2, hibernate | 0 / 2,098 in swap | Same boot ID and probe PID after resume from disk. `OK`, buffers zero, inhibitor reacquired. |
 | S3, ten S3 cycles | 0 secret hits in all dumps, at least 2,098 control hits per dump | All ten returned `OK` with zero buffers in the same process. |
-| S4, overrun | 34,854 / 2,098 in RAM | With a 2 s limit the probe received 1,949 ms. Quiesce took 4,000 ms on the monotonic clock and 13,395 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
+| S4, overrun | 34,853 / 2,098 in RAM | With a 2 s limit the probe received 1,950 ms. Quiesce took 4,000 ms on the monotonic clock and 18,030 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
 | S5, direct `/sys/power/state` suspend | No image scan | No callbacks. Querying the result after wake changed `NONE -> UNKNOWN` once the clock offset had grown by more than 1 s. |
-| S6, refused quiesce | 34,967 / 2,102 in RAM | `FAILED`, secret intact on resume. |
+| S6, refused quiesce | 34,853 / 2,098 in RAM | `FAILED`, secret intact on resume. |
 | S7, suspend-then-hibernate | 0 / 2,098 in S3 RAM and 0 / 2,098 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
-| S8, application hold across S3 | 0 / 2,098 in RAM | Sleep announcement to inhibitor release took 0.714 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
-| S9, s2idle | 0 / 2,098 in RAM | `OK`, buffers zero, control intact, inhibitor reacquired. Kernel logged `PM: suspend entry (s2idle)` and `PM: suspend exit`. `CLOCK_BOOTTIME - CLOCK_MONOTONIC` did not grow during about 12 s asleep, so clock checks cannot detect s2idle in this guest. |
+| S8, application hold across S3 | 0 / 2,098 in RAM | Sleep announcement to inhibitor release took 10.18 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
+| S9, s2idle | 0 / 2,098 in RAM | `OK`, buffers zero, control intact, inhibitor reacquired. Kernel logged `PM: suspend entry (s2idle)` and `PM: suspend exit`. `CLOCK_BOOTTIME - CLOCK_MONOTONIC` did not grow during about 5 s asleep, so clock checks cannot detect s2idle in this guest. |
 
 | Interval (ms) | S1 | S2 | S3, ten cycles (min / median / max) | S7 | S9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `PrepareForSleep` send log to quiesce entry | 0.181 | 0.093 | -0.203 / 0.192 / 1.226 | 0.165 | 14.625 |
-| Quiesce callback | 0.011 | 0.007 | 0.007 / 0.010 / 0.326 | 0.008 | 0.016 |
-| Quiesce return to inhibitor release (includes wipe) | 0.094 | 1.466 | 0.092 / 0.440 / 3.872 | 0.760 | 0.539 |
-| Sleep announcement to inhibitor release | 0.520 | 1.833 | 0.629 / 1.598 / 4.613 | 1.153 | 15.573 |
-| Wake signal to resume callback (includes inhibitor reacquisition) | 5.080 | 7.086 | 3.914 / 9.312 / 17.275 | 55.608 | 60.673 |
+| `PrepareForSleep` send log to quiesce entry | -0.510 | 0.139 | 0.047 / 0.138 / 1.320 | 0.132 | 0.195 |
+| Quiesce callback | 0.250 | 0.010 | 0.006 / 0.008 / 0.011 | 0.007 | 0.011 |
+| Quiesce return to inhibitor release (includes wipe) | 0.284 | 0.089 | 0.060 / 0.511 / 3.738 | 0.621 | 0.681 |
+| Sleep announcement to inhibitor release | 1.918 | 0.438 | 0.523 / 0.955 / 4.777 | 0.971 | 1.167 |
+| Wake signal to resume callback (includes inhibitor reacquisition) | 5.564 | 31.347 | 5.447 / 7.188 / 16.360 | 4.363 | 8.300 |
 
 Logind logs the `PrepareForSleep` send after the send returns, so the probe can enter
 its callback first. Negative values in the first row come from that ordering.
@@ -42,7 +42,7 @@ directly into managed buffers of 64 B, 4 KiB and 1 MiB (1,032 KiB after page rou
 A 64 KiB heap buffer held the control marker. The probe logged each marker's prefix
 and random hex suffix separately to avoid putting a full marker in the log.
 
-The Ubuntu 24.04 guest ran kernel `6.8.0-151-generic` and systemd `255.4-1ubuntu8.19`
+The Ubuntu 24.04 guest ran kernel `6.8.0-155-generic` and systemd `255.4-1ubuntu8.19`
 on QEMU 8.2.2 q35. `/sys/power/state` offered `freeze mem disk` and `mem_sleep`
 showed `s2idle [deep]`. Logind reported suspend, hibernate, hybrid sleep and
 suspend-then-hibernate available to root.
