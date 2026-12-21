@@ -87,6 +87,9 @@ typedef enum korsak_sanitize_result {
  * pthread_rwlock, SRWLOCK or std::mutex). Never wait for a thread entering
  * korsak_notify or korsak_shutdown. Return normally from each callback.
  * Exceptions, Rust panics and longjmp across a callback are unsupported.
+ * The Linux event thread blocks every signal except synchronous faults such as
+ * SIGSEGV. Threads and processes created in its callbacks inherit that mask.
+ * Do not call Korsak from a signal handler.
  *
  * Any callback may call korsak_free, korsak_capabilities,
  * korsak_last_sanitize and korsak_strerror. on_resume and on_caps_change may

@@ -5,8 +5,11 @@
 #include "korsak.h"
 #include "test_util.h"
 
+#include <dirent.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
+#include <unistd.h>
 
 static bool dummy_quiesce(void* user, uint32_t timeout_ms) {
   (void)user;
@@ -435,6 +438,57 @@ static void test_result_reset_after_shutdown(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+/* Read the blocked mask of the only thread besides the caller's. */
+static uint64_t other_thread_mask(void) {
+  DIR* tasks = opendir("/proc/self/task");
+  TEST_ASSERT(tasks != NULL);
+  uint64_t mask = 0;
+  int found = 0;
+  for (struct dirent* task; (task = readdir(tasks)) != NULL;) {
+    if (task->d_name[0] == '.' || atoi(task->d_name) == (int)getpid()) continue;
+    char path[320];
+    snprintf(path, sizeof(path), "/proc/self/task/%s/status", task->d_name);
+    FILE* status = fopen(path, "r");
+    TEST_ASSERT(status != NULL);
+    char line[256];
+    while (fgets(line, sizeof(line), status)) {
+      if (sscanf(line, "SigBlk: %" SCNx64, &mask) == 1) found++;
+    }
+    fclose(status);
+  }
+  closedir(tasks);
+  TEST_ASSERT(found == 1);
+  return mask;
+}
+
+static void test_event_thread_signals(void) {
+  sigset_t before, after, term;
+  TEST_ASSERT(pthread_sigmask(SIG_SETMASK, NULL, &before) == 0);
+  korsak_config cfg = make_default_config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT(pthread_sigmask(SIG_SETMASK, NULL, &after) == 0);
+  TEST_ASSERT(sigismember(&before, SIGTERM) == 0);
+  TEST_ASSERT(sigismember(&after, SIGTERM) == 0);
+
+  /* An application may block a signal only after init and then wait for it. */
+  sigemptyset(&term);
+  sigaddset(&term, SIGTERM);
+  TEST_ASSERT(pthread_sigmask(SIG_BLOCK, &term, NULL) == 0);
+  TEST_ASSERT(kill(getpid(), SIGTERM) == 0);
+  struct timespec timeout = {.tv_sec = 5};
+  TEST_ASSERT(sigtimedwait(&term, NULL, &timeout) == SIGTERM);
+  TEST_ASSERT(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
+
+#ifndef __SANITIZE_THREAD__ /* TSan adds a thread of its own. */
+  uint64_t mask = other_thread_mask();
+  TEST_ASSERT(mask & (1ull << (SIGTERM - 1)));
+  TEST_ASSERT(!(mask & (1ull << (SIGSEGV - 1))));
+#else
+  (void)other_thread_mask;
+#endif
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 int main(void) {
   test_run("strerror_all", test_strerror_all);
   test_run("uninitialized_state", test_uninitialized_state);
@@ -447,5 +501,6 @@ int main(void) {
   test_run("application_notify", test_application_notify);
   test_run("application_notify_concurrent", test_application_notify_concurrent);
   test_run("result_reset_after_shutdown", test_result_reset_after_shutdown);
+  test_run("event_thread_signals", test_event_thread_signals);
   return 0;
 }

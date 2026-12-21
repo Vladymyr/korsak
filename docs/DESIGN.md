@@ -83,8 +83,9 @@ To acquire the inhibitor, the thread reads `InhibitDelayMaxUSec` and calls
 returned fd with `F_DUPFD_CLOEXEC`. `PrepareForSleep(true)` releases the inhibitor
 after the wipe attempt, or immediately if an application hold already covers it.
 
-The event thread owns all sd-bus objects. It blocks in `ppoll` on the bus fd and
-a shutdown eventfd. When the login1 owner changes, it drops the old inhibitor
+The event thread blocks all signals except synchronous faults, so application
+signals reach application threads. It owns all sd-bus objects and waits in
+`ppoll` on the bus fd and a shutdown eventfd. When the login1 owner changes, it drops the old inhibitor
 and connects to the new owner if present. A bus disconnect clears both power
 capabilities, and loss during a transition ends the OS hold with `UNKNOWN`.
 On `PrepareForSleep(false)`, the thread rechecks `PreparingForSleep` and keeps

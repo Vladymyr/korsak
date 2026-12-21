@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -387,12 +388,33 @@ static void* power_main(void* arg) {
   return NULL;
 }
 
+/* The application's signals belong to its own threads. Block them before the
+ * thread exists, so no signal can reach it first. Synchronous faults stay
+ * unblocked because the kernel kills the process without running a crash
+ * handler when they are blocked. */
+static int start_thread(void) {
+  static const int faults[] = {SIGSEGV, SIGBUS,  SIGFPE,
+                               SIGILL,  SIGTRAP, SIGSYS};
+  sigset_t blocked;
+  sigset_t previous;
+  sigfillset(&blocked);
+  for (size_t i = 0; i < sizeof(faults) / sizeof(*faults); ++i) {
+    sigdelset(&blocked, faults[i]);
+  }
+  int rc = pthread_sigmask(SIG_SETMASK, &blocked, &previous);
+  if (rc == 0) {
+    rc = pthread_create(&g_thread, NULL, power_main, NULL);
+    (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
+  }
+  return rc;
+}
+
 bool korsak_power_start(void) {
   g_wakeup_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (g_wakeup_fd < 0) {
     return false;
   }
-  if (pthread_create(&g_thread, NULL, power_main, NULL) == 0) {
+  if (start_thread() == 0) {
     return true;
   }
   close(g_wakeup_fd);
