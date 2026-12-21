@@ -445,14 +445,18 @@ static uint64_t other_thread_mask(void) {
   uint64_t mask = 0;
   int found = 0;
   for (struct dirent* task; (task = readdir(tasks)) != NULL;) {
-    if (task->d_name[0] == '.' || atoi(task->d_name) == (int)getpid()) continue;
+    if (task->d_name[0] == '.' || atoi(task->d_name) == (int)getpid()) {
+      continue;
+    }
     char path[320];
     snprintf(path, sizeof(path), "/proc/self/task/%s/status", task->d_name);
     FILE* status = fopen(path, "r");
     TEST_ASSERT(status != NULL);
     char line[256];
     while (fgets(line, sizeof(line), status)) {
-      if (sscanf(line, "SigBlk: %" SCNx64, &mask) == 1) found++;
+      if (sscanf(line, "SigBlk: %" SCNx64, &mask) == 1) {
+        found++;
+      }
     }
     fclose(status);
   }

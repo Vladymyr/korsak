@@ -341,7 +341,9 @@ static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec,
 }
 
 static unsigned next_backoff(unsigned sec) {
-  if (sec == 0) return 1;
+  if (sec == 0) {
+    return 1;
+  }
   return sec < 30 ? sec * 2 : 60;
 }
 
@@ -356,7 +358,9 @@ static bool inhibitor_due(struct logind* logind, uint64_t* limit) {
     return false;
   }
   uint64_t now;
-  if (!korsak_clock_usec(false, &now)) return false;
+  if (!korsak_clock_usec(false, &now)) {
+    return false;
+  }
   if (logind->retry_at == 0) {
     logind->retry_sec = next_backoff(logind->retry_sec);
     logind->retry_at = now + logind->retry_sec * UINT64_C(1000000);
@@ -409,7 +413,9 @@ static void* power_main(void* arg) {
         uint64_t limit;
         if (inhibitor_due(&logind, &limit)) {
           korsak_power_set_updating(true);
-          if (!monitor_owner(&logind, false)) stop_monitor(&logind);
+          if (!monitor_owner(&logind, false)) {
+            stop_monitor(&logind);
+          }
           korsak_power_set_updating(false);
           korsak_power_report();
           continue;
