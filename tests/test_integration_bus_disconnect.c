@@ -39,6 +39,8 @@ __attribute__((used)) int __wrap_sd_bus_add_match_async(
                                        user);
 }
 
+static atomic_int inhibit_calls;
+static atomic_int inhibit_failures;
 static atomic_bool fail_lookup;
 static _Atomic uint64_t failed_at;
 
@@ -55,6 +57,13 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
     TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, true) == 0);
     TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, false) == 0);
     sd_bus_unref(control);
+  }
+  if (!strcmp(member, "Inhibit")) {
+    atomic_fetch_add(&inhibit_calls, 1);
+    if (atomic_load(&inhibit_failures) > 0) {
+      atomic_fetch_sub(&inhibit_failures, 1);
+      return -ETIMEDOUT;
+    }
   }
   if (strcmp(member, "GetNameOwner") == 0 &&
       atomic_exchange(&fail_lookup, false)) {
@@ -246,8 +255,49 @@ static void test_vanished_owner(void) {
   stale_owner = false;
 }
 
+/* A failed Inhibit on a live bus is retried with backoff, but never while a
+ * sleep is being prepared: the matching wake rearms it. */
+static void test_inhibitor_retry(void) {
+  sd_bus* bus = dbus_test_open_system();
+  struct state s = {0};
+  TEST_ASSERT(pthread_mutex_init(&s.mu, NULL) == 0);
+  test_cond_init_monotonic(&s.cv);
+  korsak_config cfg = {.on_quiesce = on_quiesce,
+                       .on_resume = on_resume,
+                       .on_caps_change = on_caps_change,
+                       .user = &s};
+
+  atomic_store(&inhibit_calls, 0);
+  atomic_store(&inhibit_failures, 2);
+  uint64_t start = test_now_ns();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  uint32_t caps = korsak_capabilities();
+  TEST_ASSERT((caps & KORSAK_CAP_POWER_EVENTS) != 0);
+  TEST_ASSERT((caps & KORSAK_CAP_SUSPEND_DELAY) == 0);
+  wait_for_caps(&s, 1, caps | KORSAK_CAP_SUSPEND_DELAY);
+  /* The second and third attempts wait 1 s and 2 s. */
+  TEST_ASSERT(test_now_ns() - start >= 2900000000ULL);
+  TEST_ASSERT(atomic_load(&inhibit_calls) == 3);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
+
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, true) == 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 5000u));
+  test_sleep_ms(1500u);
+  TEST_ASSERT(atomic_load(&inhibit_calls) == 3);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) == 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
+  TEST_ASSERT(atomic_load(&inhibit_calls) == 4);
+
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(s.quiesce_calls == 1 && s.resume_calls == 1);
+  sd_bus_unref(bus);
+  TEST_ASSERT(pthread_cond_destroy(&s.cv) == 0);
+  TEST_ASSERT(pthread_mutex_destroy(&s.mu) == 0);
+}
+
 int main(void) {
   test_run("vanished_owner", test_vanished_owner);
+  test_run("inhibitor_retry", test_inhibitor_retry);
   test_run("bus_disconnect_mid_cycle", test_bus_disconnect_mid_cycle);
   return 0;
 }

@@ -26,6 +26,9 @@ struct logind {
   char owner[256]; /* D-Bus names are limited to 255 bytes. */
   uint64_t delay_usec;
   bool inhibited;
+  bool sleeping;      /* From sleep preparation until the matching wake. */
+  uint64_t retry_at;  /* Next inhibitor attempt, 0 if none is scheduled. */
+  unsigned retry_sec; /* Last inhibitor backoff, 0 if none is missing. */
   unsigned matches;
   enum power_event pending;
 };
@@ -162,6 +165,7 @@ static bool monitor_owner(struct logind* logind, bool wake) {
       return false;
     }
   }
+  logind->sleeping = preparing != 0;
   if (preparing) {
     /* Init takes an OS hold before opening allocation. During recovery,
      * quiesce with zero budget. The matching wake re-arms and resumes. */
@@ -269,6 +273,7 @@ static void dispatch_event(struct logind* logind) {
       korsak_power_prepare(timed && logind->inhibited ? logind->delay_usec : 0,
                            start_mono, false);
       logind->inhibited = false;
+      logind->sleeping = true;
       break;
     }
     case RESUME:
@@ -335,6 +340,35 @@ static int wait_events(sd_bus* bus, int wakeup_fd, unsigned retry_sec,
   }
 }
 
+static unsigned next_backoff(unsigned sec) {
+  if (sec == 0) return 1;
+  return sec < 30 ? sec * 2 : 60;
+}
+
+/* A failed Inhibit on a live bus would otherwise leave the next sleep without
+ * a delay. While one is missing, set limit to the next attempt. Return true
+ * when it is due. */
+static bool inhibitor_due(struct logind* logind, uint64_t* limit) {
+  *limit = UINT64_MAX;
+  if (!logind->owner[0] || logind->inhibited || logind->sleeping) {
+    logind->retry_at = 0;
+    logind->retry_sec = 0;
+    return false;
+  }
+  uint64_t now;
+  if (!korsak_clock_usec(false, &now)) return false;
+  if (logind->retry_at == 0) {
+    logind->retry_sec = next_backoff(logind->retry_sec);
+    logind->retry_at = now + logind->retry_sec * UINT64_C(1000000);
+  }
+  if (now < logind->retry_at) {
+    *limit = logind->retry_at;
+    return false;
+  }
+  logind->retry_at = 0;
+  return true;
+}
+
 static void* power_main(void* arg) {
   (void)arg;
   const int wakeup_fd = g_wakeup_fd;
@@ -356,7 +390,7 @@ static void* power_main(void* arg) {
           retry_sec = 1;
         } else {
           stop_monitor(&logind);
-          retry_sec = retry_sec < 30 ? retry_sec * 2 : 60;
+          retry_sec = next_backoff(retry_sec);
         }
         korsak_power_set_updating(false);
         korsak_power_report();
@@ -372,7 +406,15 @@ static void* power_main(void* arg) {
         continue;
       }
       if (rc == 0) {
-        rc = wait_events(logind.bus, wakeup_fd, 0, UINT64_MAX);
+        uint64_t limit;
+        if (inhibitor_due(&logind, &limit)) {
+          korsak_power_set_updating(true);
+          if (!monitor_owner(&logind, false)) stop_monitor(&logind);
+          korsak_power_set_updating(false);
+          korsak_power_report();
+          continue;
+        }
+        rc = wait_events(logind.bus, wakeup_fd, 0, limit);
         if (rc == 0) {
           break;
         }
