@@ -28,9 +28,9 @@ late or miss short-lived changes. Korsak checks `required_caps` only at init.
 Other local processes can exhaust logind's `InhibitorsMax` limit. If Korsak
 cannot acquire a required delay at init, init fails. Otherwise a failed
 acquisition leaves `KORSAK_CAP_SUSPEND_DELAY` clear, and Korsak retries after
-1 s, doubling to 60 s. A sleep before a retry succeeds gets a zero budget. If
-you restore secrets in `on_resume`, check this bit with `korsak_capabilities()`
-there.
+1 s, doubling to 60 s. If the system sleeps before a retry succeeds,
+`on_quiesce` gets a zero budget. If you restore secrets in `on_resume`, check
+this bit with `korsak_capabilities()` there.
 `on_caps_change` runs only after `on_resume` returns, so it can guide
 restoration only if you wait.
 
