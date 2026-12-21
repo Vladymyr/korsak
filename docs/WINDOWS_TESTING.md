@@ -12,6 +12,8 @@ under QEMU. For Linux tests, see [Linux power tests](LINUX_TESTING.md).
 
 The [guest tests](#run-the-guest-tests) ran on 2026-12-12 with 1.1.2.
 The [hardware tests](#run-the-hardware-tests) ran on 2026-12-06 with 1.0.1.
+H1 passed again on 2026-12-21 at commit `54df183`, which loads PowrProf at run
+time: `OK`, `all_zero=1`, `control_intact=1`, 59,717 ms `sleep_bias` growth.
 
 Shutdown wipes before it unregisters PowrProf. The automated PowrProf wrapper
 test covers this interval because the guest cannot time sleep that precisely.
