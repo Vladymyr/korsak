@@ -117,6 +117,11 @@ foreach(target IN LISTS korsak_targets)
             target_compile_definitions(${target} PRIVATE KORSAK_HAVE_EXPLICIT_BZERO)
         endif()
     endif()
+    if(MSVC)
+        # Validate indirect calls, including those through the stored callbacks.
+        target_compile_options(${target} PRIVATE /guard:cf)
+        target_link_options(${target} PRIVATE /guard:cf)
+    endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME korsak)
     target_include_directories(${target} PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
