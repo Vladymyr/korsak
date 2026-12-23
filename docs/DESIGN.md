@@ -121,7 +121,7 @@ PowrProf events carry no wake identifier, so the 50 ms clock test separates
 wakes only by sleep time. If the fallback ended a wake's hold
 and that wake's `AUTOMATIC` arrives only after the next `PBT_APMSUSPEND`, it
 ends the new hold before sleep. A wake shorter than 50 ms resumes only on
-`AUTOMATIC`. Neither case has been observed. In the hardware runs every
+`AUTOMATIC`, as in the guest runs. The late `AUTOMATIC` has not been observed. In the hardware runs every
 callback ran on one thread and the fallback never fired. `CallNtPowerInformation(LastWakeTime)` may
 identify wakes but is unvalidated across S3 and S4.
 
