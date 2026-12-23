@@ -73,7 +73,7 @@ static ULONG CALLBACK power_callback(void* context, ULONG event,
         korsak_power_prepare(timed ? 2000000 : 0, received_at, false);
         break;
       case PBT_APMRESUMEAUTOMATIC:
-        /* Windows sends AUTOMATIC first. If the user-resume callback
+        /* Windows usually sends AUTOMATIC first. If the user-resume callback
          * got here ahead of it, coalesce the pair unless another sleep
          * intervened. Normally every AUTOMATIC denotes a new wake,
          * including a wake for which no suspend event was delivered. */

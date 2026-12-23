@@ -123,7 +123,8 @@ wakes only by sleep time. If the fallback ended a wake's hold
 and that wake's `AUTOMATIC` arrives only after the next `PBT_APMSUSPEND`, it
 ends the new hold before sleep. A wake shorter than 50 ms resumes only on
 `AUTOMATIC`, as in the guest runs. The late `AUTOMATIC` has not been observed. In the hardware runs every
-callback ran on one thread and the fallback never fired. `CallNtPowerInformation(LastWakeTime)` may
+callback ran on one thread. In one of them, `RESUMESUSPEND` arrived 18 ms before
+`AUTOMATIC`: the fallback resumed the probe and Korsak coalesced the pair. `CallNtPowerInformation(LastWakeTime)` may
 identify wakes but is unvalidated across S3 and S4.
 
 Linux compares `CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. Windows compares
