@@ -505,6 +505,41 @@ static void verify_stale_user_resume(void) {
   CHECK(korsak_shutdown() == KORSAK_OK);
 }
 
+/* Windows may send no resume event after an aborted suspend. If the application
+ * refused that suspend, the next one must ask again. */
+static void verify_suspend_after_aborted_refusal(void) {
+  struct callbacks state = {.accept = false};
+  korsak_config config = {.on_quiesce = on_quiesce,
+                          .on_resume = on_resume,
+                          .user = &state,
+                          .required_caps = KORSAK_CAP_POWER_EVENTS};
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  unsigned char dirty[BLOCK_SIZE], zero[BLOCK_SIZE] = {0};
+  memset(dirty, 0xa5, sizeof(dirty));
+  void* block;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  memcpy(block, dirty, sizeof(dirty));
+
+  for (unsigned refusals = 1; refusals <= 2; ++refusals) {
+    send_event(g_notification, PBT_APMSUSPEND);
+    CHECK(state.quiesces == refusals && state.resumes == 0);
+    CHECK(memcmp(block, dirty, sizeof(dirty)) == 0);
+    CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_FAILED);
+  }
+  state.accept = true;
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(state.quiesces == 3 && state.resumes == 0);
+  CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+  /* A duplicate after an accepted quiesce stays ignored. */
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(state.quiesces == 3);
+
+  g_added_sleep_ms += 1500;
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 1 && state.result == KORSAK_SANITIZE_OK);
+  CHECK(korsak_shutdown() == KORSAK_OK);
+}
+
 int main(void) {
   struct callbacks state = {.accept = true};
   korsak_config config = {
@@ -610,6 +645,7 @@ int main(void) {
   verify_shared_holds();
   verify_waiting_os_suspend_goes_first();
   verify_stale_user_resume();
+  verify_suspend_after_aborted_refusal();
   puts("Windows power callback tests passed");
   return EXIT_SUCCESS;
 }

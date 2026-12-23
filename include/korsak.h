@@ -121,6 +121,9 @@ typedef enum korsak_sanitize_result {
  * allocations are still unwiped, Korsak then calls on_quiesce again with
  * timeout_ms 0 and without on_resume between the calls. The result of that
  * retry is KORSAK_SANITIZE_UNKNOWN, also if the application refuses again.
+ * On Windows, another suspend event can follow an OS refusal without a resume
+ * event. Korsak then also calls on_quiesce again if allocations are unwiped,
+ * with the usual timeout_ms and result.
  *
  * on_resume(user, result) runs when the last hold ends, including after an
  * OS refusal. Losing the backend during an OS hold sets the result to

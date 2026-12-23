@@ -386,6 +386,13 @@ void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono, bool wake) {
      * the hold continues into the next sleep with the secrets in memory. */
     g_last_result = KORSAK_SANITIZE_UNKNOWN;
     (void)quiesce(0);
+#ifdef _WIN32
+  } else if (!g_wiped && g_blocks) {
+    /* Windows may send no resume event after an aborted suspend, so this can be
+     * a new sleep. After a refusal, an extra on_quiesce call for a duplicate
+     * event is safer than secrets that stay in memory. */
+    (void)quiesce(quiesce_budget(delay_usec, start_mono));
+#endif
   }
   /* Shutdown may have begun during quiesce, even one the app refused. */
   wipe_if_stopping();
