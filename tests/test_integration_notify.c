@@ -24,13 +24,15 @@ __attribute__((used)) int __wrap_close(int fd) {
 enum { LOGIND_DELAY_MS = 5000, EXPECTED_RELEASE_MS = 1000 };
 
 static sd_bus* g_bus;
-static _Atomic unsigned g_os_prepares;
+static _Atomic unsigned g_os_prepares; /* Received, not yet handled. */
+static _Atomic unsigned g_os_prepared;
 static _Atomic unsigned g_os_resumes;
 static _Atomic unsigned g_sleep_seconds;
+static _Thread_local bool g_prepare_signal;
 static _Thread_local bool g_resume_signal;
 
 /* Observe signal dispatch across the sd-bus boundary, which stays external
- * even in the LTO build. The next iteration follows the core resume. */
+ * even in the LTO build. The next iteration follows the core event. */
 int __real_sd_bus_message_has_signature(sd_bus_message* msg,
                                         const char* signature);
 __attribute__((used)) int __wrap_sd_bus_message_has_signature(
@@ -43,6 +45,7 @@ __attribute__((used)) int __wrap_sd_bus_message_has_signature(
     TEST_ASSERT(sd_bus_message_read_basic(msg, 'b', &preparing) > 0);
     TEST_ASSERT(sd_bus_message_rewind(msg, true) >= 0);
     if (preparing) {
+      g_prepare_signal = true;
       atomic_fetch_add(&g_os_prepares, 1);
     } else {
       g_resume_signal = true;
@@ -54,6 +57,10 @@ __attribute__((used)) int __wrap_sd_bus_message_has_signature(
 int __real_sd_bus_process(sd_bus* bus, sd_bus_message** message);
 __attribute__((used)) int __wrap_sd_bus_process(sd_bus* bus,
                                                 sd_bus_message** message) {
+  if (g_prepare_signal) {
+    g_prepare_signal = false;
+    atomic_fetch_add(&g_os_prepared, 1);
+  }
   if (g_resume_signal) {
     g_resume_signal = false;
     atomic_fetch_add(&g_os_resumes, 1);
@@ -92,6 +99,7 @@ static void wait_dispatch(_Atomic unsigned* count, unsigned previous) {
 }
 
 static void os_suspend(void) {
+  unsigned previous = atomic_load(&g_os_prepared);
   uint64_t start = test_now_ns();
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   TEST_ASSERT_MSG(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS),
@@ -101,6 +109,7 @@ static void os_suspend(void) {
   TEST_ASSERT(elapsed < EXPECTED_RELEASE_MS * 1000000ULL);
   printf("logind inhibitor released in %.1f ms (delay %d ms)\n",
          (double)elapsed / 1000000, LOGIND_DELAY_MS);
+  wait_dispatch(&g_os_prepared, previous);
   TEST_ASSERT(!(korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY));
 }
 
@@ -207,14 +216,17 @@ static void test_overlapping_wake_retries_refusal(void) {
   struct callbacks c = {0};
   void* secret = init_instance(&c);
   os_suspend();
-  /* A duplicate prepare is not a new sleep. A retry here would either count a
-   * third quiesce or end with a result other than UNKNOWN. */
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_FAILED);
+  TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
+  /* A duplicate prepare is not a new sleep. */
+  unsigned previous = atomic_load(&g_os_prepared);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+  wait_dispatch(&g_os_prepared, previous);
   TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
 
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
   atomic_store(&c.accept, true);
-  unsigned previous = atomic_load(&g_os_resumes);
+  previous = atomic_load(&g_os_resumes);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   wait_dispatch(&g_os_resumes, previous);
