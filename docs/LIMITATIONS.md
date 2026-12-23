@@ -57,6 +57,10 @@ wake arrives after the next suspend notice, it can reopen allocation and let
 `on_resume` repopulate secrets before that sleep. This ordering has not been
 observed. See [power backends](DESIGN.md#power-backends).
 
+An application `RESUME` can run `on_resume` after the OS announces a suspend but
+before Korsak's OS thread handles it. The suspend then calls `on_quiesce` again.
+If the application refuses, the new secrets stay in memory during that sleep.
+
 Emergency or critical-battery suspend, abrupt power loss, Linux autosleep and
 direct writes to `/sys/power/state` can bypass advance notice. An application
 cannot wipe in response to a notification it never receives. While active,
