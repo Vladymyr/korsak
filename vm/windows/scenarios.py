@@ -211,7 +211,15 @@ def resume_lines(contents, cycle, *, refuse=False):
     return (result[1].decode() if result else None, verify[1].decode() if verify else "", valid)
 
 
-def slow_quiesce_passed(counts, result, valid):
+SLOW_MS = 5000
+
+
+def slow_quiesce_passed(counts, result, valid, contents):
+    # Without this delay, the scenario tests an ordinary suspend. Sleep() can
+    # return up to one timer tick early.
+    elapsed = re.search(rb"EVENT=QUIESCE_RETURN cycle=1 [^\r\n]*elapsed_awake_ms=(\d+)", contents)
+    if not elapsed or int(elapsed[1]) < SLOW_MS - 100:
+        return False
     # A late wipe can leave markers in the image, but must finish before resume.
     wiped = counts["secret"] == 0
     return valid and counts["control"] > 0 and (
@@ -222,7 +230,7 @@ def slow_quiesce_passed(counts, result, valid):
 def s3(out, scenario):
     if not available("Standby (S3)", out):
         return {"result": "N/A", "reason": "S3 unavailable; see powercfg.txt"}
-    flags = {"w4": ("--slow-ms", "5000"), "w5": ("--refuse",), "w6": ("--poll-ms", "200")}
+    flags = {"w4": ("--slow-ms", str(SLOW_MS)), "w5": ("--refuse",), "w6": ("--poll-ms", "200")}
     probe = Probe(out, scenario, flags.get(scenario, ()), drop=scenario == "w6")
     cycles = []
     try:
@@ -269,7 +277,7 @@ def s3(out, scenario):
             exists = not capture or counts["control"] > 0
             wiped = not capture or counts["secret"] == 0
             if scenario == "w4":
-                passed = slow_quiesce_passed(counts, res, valid)
+                passed = slow_quiesce_passed(counts, res, valid, contents)
             elif scenario == "w5":
                 passed = exists and not wiped and res == "FAILED" and valid
             elif scenario == "w6":

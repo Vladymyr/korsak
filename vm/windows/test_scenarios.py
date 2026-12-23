@@ -39,13 +39,13 @@ class ProbeTests(unittest.TestCase):
     def test_late_wipe(self):
         counts = {"secret": 10, "control": 1}
         result, _, valid = resume_lines(LOG, 1)
-        self.assertTrue(slow_quiesce_passed(counts, result, valid))
-        for log in (LOG + b"EVENT=ERROR cycle=1\n", LOG.replace(b"all_zero=1", b"all_zero=0"),
+        self.assertTrue(slow_quiesce_passed(counts, result, valid, LOG))
+        for log in (LOG.replace(b"elapsed_awake_ms=5000", b"elapsed_awake_ms=0"), LOG + b"EVENT=ERROR cycle=1\n", LOG.replace(b"all_zero=1", b"all_zero=0"),
                     LOG.replace(b"control_intact=1", b"control_intact=0"),
                     LOG.split(b"EVENT=RESUME_VERIFY")[0]):
             with self.subTest(log=log):
                 result, _, valid = resume_lines(log, 1)
-                self.assertFalse(slow_quiesce_passed(counts, result, valid))
+                self.assertFalse(slow_quiesce_passed(counts, result, valid, log))
 
     def test_refusal(self):
         log = LOG.replace(b"true", b"false").replace(b"all_zero=1 secret_intact=0",

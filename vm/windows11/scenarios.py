@@ -20,6 +20,7 @@ sys.path.insert(0, str(WIN_DIR))
 from control import Agent, GUEST, STATE, connect_qmp, scan_image
 import hiberfil_verify
 from scenarios import (
+    SLOW_MS,
     SYSTEM32,
     agent_ping,
     available,
@@ -390,7 +391,7 @@ def do_s4_hiberfil(out, name, *, options=(), refuse=False, keep_raw=True):
 
     counts = hiberfil_verify.image_counts(decoded)
     if name == "c5":
-        passed = slow_quiesce_passed(counts, res, valid)
+        passed = slow_quiesce_passed(counts, res, valid, contents)
     elif refuse:
         passed = valid and counts["secret"] > 0 and counts["control"] > 0 and res == "FAILED"
     else:
@@ -551,14 +552,14 @@ def c5_slow_quiesce(out):
     """5-second slow on_quiesce callback: check whether Win11 waits or proceeds at ~2s, and truthfulness."""
     use_s3 = available("Standby (S3)", out)
     if use_s3:
-        probe = Session0Probe(out, "c5", options=("--slow-ms", "5000"))
+        probe = Session0Probe(out, "c5", options=("--slow-ms", str(SLOW_MS)))
         try:
             tr = do_s3_transition(out, "c5-1", dump_ram=True)
             contents = probe.wait_for(b"EVENT=RESUME_RETURN cycle=1", timeout=90)
             res, verified, valid = resume_lines(contents, 1)
             counts = scan_image(tr["image"], probe.log)
             wiped = counts["secret"] == 0
-            truthful = slow_quiesce_passed(counts, res, valid)
+            truthful = slow_quiesce_passed(counts, res, valid, contents)
             return {
                 "result": "PASS" if truthful else "FAIL",
                 "transition_type": "S3",
@@ -578,7 +579,7 @@ def c5_slow_quiesce(out):
         finally:
             probe.stop()
     else:
-        res_data = do_s4_hiberfil(out, "c5", options=("--slow-ms", "5000"), refuse=False, keep_raw=True)
+        res_data = do_s4_hiberfil(out, "c5", options=("--slow-ms", str(SLOW_MS)), refuse=False, keep_raw=True)
         if res_data.get("result") == "N/A":
             return res_data
         counts = hiberfil_verify.image_counts(res_data["decoded"])
