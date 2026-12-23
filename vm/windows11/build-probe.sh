@@ -6,19 +6,25 @@ repo=$(cd -- "$(dirname -- "$script")/../.." && pwd -P)
 state=${KORSAK_WINDOWS_DIR:-"$HOME/korsak-vms/windows11"}
 ref=${KORSAK_GIT_REF:-HEAD}
 
-# This script deletes $state/src and $state/build. Refuse a state directory that
-# overlaps a checkout of this repository before anything is created or deleted.
-# Then use only the resolved path, because cd resolves "link/.." in a different
-# way.
+# This script deletes $state/src and $state/build. Before anything is created or
+# deleted, refuse a path in any git checkout and directories that this script did
+# not create. Then use only the resolved path, because cd resolves "link/.." in a
+# different way.
 state=$(realpath -m -- "$state")
-worktrees=$(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p')
-while IFS= read -r root; do
-    if [[ "$state/" == "$root/"* ||
-        "$root/" == "$state/src/"* || "$root/" == "$state/build/"* ]]; then
-        printf 'Refusing KORSAK_WINDOWS_DIR=%s: it overlaps the checkout %s\n' "$state" "$root" >&2
-        exit 1
+refuse() {
+    printf 'Refusing KORSAK_WINDOWS_DIR=%s: %s\n' "$state" "$1" >&2
+    exit 1
+}
+for target in "${state%/}/src:vm/windows11/build-probe.sh" "${state%/}/build:CMakeCache.txt"; do
+    dir=${target%:*}
+    if [[ -e "$dir" && ! -f "$dir/${target##*:}" ]]; then
+        refuse "this script did not create $dir"
     fi
-done <<<"$repo"$'\n'"$worktrees"
+    while [[ -n "$dir" ]]; do
+        if [[ -e "$dir/.git" ]]; then refuse "$dir is a git checkout"; fi
+        dir=${dir%/*}
+    done
+done
 mkdir -p -- "$state"
 
 commit=$(git -C "$repo" rev-parse --verify "${ref}^{commit}")
