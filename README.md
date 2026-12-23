@@ -32,7 +32,7 @@ MinGW, in the MSYS2 UCRT64 shell:
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-cmake --install build --prefix install
+cmake --install build --prefix install-mingw
 ```
 
 For MSVC, in the x64 Native Tools Command Prompt for Visual Studio 2022:
@@ -40,8 +40,12 @@ For MSVC, in the x64 Native Tools Command Prompt for Visual Studio 2022:
 ```cmd
 cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64
 cmake --build build-msvc --config Release
-cmake --install build-msvc --config Release --prefix install
+cmake --install build-msvc --config Release --prefix install-msvc
 ```
+
+Install each toolchain and each build configuration to its own prefix. Their
+file names overlap, so a second install overwrites the first. Link an MSVC
+application with the Korsak configuration that matches its own.
 
 The install contains `include/korsak.h`, these libraries, and `korsak.pc` in
 the library directory's `pkgconfig` subdirectory. On Windows the DLL goes to
