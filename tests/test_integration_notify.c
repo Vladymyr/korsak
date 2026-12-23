@@ -71,6 +71,18 @@ __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
   return status;
 }
 
+/* Armed by a test. Cleared when a thread is about to wait for another event in
+ * the core. The caller still holds the core lock, which the wait releases
+ * atomically. */
+static atomic_bool g_expect_core_wait;
+
+int __real_pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex);
+__attribute__((used)) int __wrap_pthread_cond_wait(pthread_cond_t* cond,
+                                                   pthread_mutex_t* mutex) {
+  atomic_store(&g_expect_core_wait, false);
+  return __real_pthread_cond_wait(cond, mutex);
+}
+
 static void wait_dispatch(_Atomic unsigned* count, unsigned previous) {
   uint64_t deadline = test_now_ns() + 2000000000ULL;
   while (atomic_load(count) == previous) {
@@ -328,6 +340,54 @@ static void test_os_prepare_during_app_callback(void) {
   TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
 }
 
+static void* one_shot_worker(void* arg) {
+  (void)arg;
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 75), KORSAK_OK);
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+  return NULL;
+}
+
+/* An application RESUME must not overtake an OS suspend that already waits.
+ * Otherwise on_resume could rebuild secrets just before sleep. The order of the
+ * two threads after quiesce is a race, so repeat it. */
+static void test_waiting_os_suspend_goes_first(void) {
+  enum { ROUNDS = 20 };
+  struct gates gate;
+  TEST_ASSERT(pthread_barrier_init(&gate.entered, NULL, 2) == 0);
+  TEST_ASSERT(pthread_barrier_init(&gate.release, NULL, 2) == 0);
+  struct callbacks c = {.accept = true, .pause_quiesce = &gate};
+  void* secret = init_instance(&c);
+  for (unsigned round = 1; round <= ROUNDS; ++round) {
+    test_fill_pattern(secret, 128, 42);
+    pthread_t app;
+    TEST_ASSERT(pthread_create(&app, NULL, one_shot_worker, NULL) == 0);
+    pthread_barrier_wait(&gate.entered);
+    /* The application thread is in its callback, so only the event thread can
+     * wait in the core. */
+    atomic_store(&g_expect_core_wait, true);
+    TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+    uint64_t deadline = test_now_ns() + 2000000000ULL;
+    while (atomic_load(&g_expect_core_wait)) {
+      TEST_ASSERT_MSG(test_now_ns() < deadline, "OS suspend did not wait");
+      test_sleep_ms(1);
+    }
+    pthread_barrier_wait(&gate.release);
+    TEST_ASSERT(pthread_join(app, NULL) == 0);
+    TEST_ASSERT_MSG(c.resumes == round - 1,
+                    "round %u: on_resume ran before the OS suspend", round);
+    TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+    TEST_ASSERT(c.quiesces == round && c.resumes == round - 1);
+    TEST_ASSERT(test_is_all_zero(secret, 128));
+    void* denied;
+    TEST_ASSERT_STATUS(korsak_alloc(16, &denied), KORSAK_ERR_SUSPENDING);
+    os_resume();
+    TEST_ASSERT(c.resumes == round && c.result == KORSAK_SANITIZE_OK);
+  }
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  TEST_ASSERT(pthread_barrier_destroy(&gate.entered) == 0);
+  TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
+}
+
 static void* shutdown_worker(void* arg) {
   _Atomic bool* finished = arg;
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
@@ -417,6 +477,7 @@ int main(void) {
   test_run("app_retries_os_refusal", test_app_retries_os_refusal);
   test_run("os_prepare_during_app_callback",
            test_os_prepare_during_app_callback);
+  test_run("waiting_os_suspend_goes_first", test_waiting_os_suspend_goes_first);
   test_run("shutdown_during_app_quiesce", test_shutdown_during_app_quiesce);
   test_run("shutdown_during_app_resume", test_shutdown_during_app_resume);
   sd_bus_unref(g_bus);

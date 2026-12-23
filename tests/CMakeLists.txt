@@ -80,7 +80,8 @@ if(TARGET korsak_static)
         LINKER:--wrap=sd_bus_get_property_trivial)
     korsak_add_integration_test(test_integration_notify         test_integration_notify.c)
     target_link_options(test_integration_notify PRIVATE LINKER:--wrap=close LINKER:--wrap=clock_gettime
-        LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process)
+        LINKER:--wrap=sd_bus_message_has_signature LINKER:--wrap=sd_bus_process
+        LINKER:--wrap=pthread_cond_wait)
 endif()
 if(TARGET korsak_shared)
     find_program(KORSAK_READELF NAMES readelf llvm-readelf)
