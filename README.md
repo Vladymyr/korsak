@@ -63,8 +63,37 @@ From 1.1.1 onward, an ABI change bumps the major version and the Linux
 soname. Rebuild programs built against 1.0.x because `korsak_config` changed
 in 1.1. Windows DLLs carry no soname, so rebuild after a major upgrade.
 
-Define `KORSAK_SHARED` when compiling against the Windows DLL. The
-`korsak_shared` CMake target sets it for targets that link to it.
+## Use
+
+With CMake, set `CMAKE_PREFIX_PATH` to the install prefix.
+
+```cmake
+find_package(korsak 1.2 CONFIG REQUIRED)
+target_link_libraries(app PRIVATE korsak::korsak)
+```
+
+`korsak::korsak` prefers the static library. To choose one, link
+`korsak::korsak_static` or `korsak::korsak_shared`.
+
+With pkg-config, add the `pkgconfig` directory to `PKG_CONFIG_PATH`.
+
+```sh
+cc app.c $(pkg-config --cflags --libs korsak) -o app
+```
+
+GCC and Clang select the shared library when both are installed. Put
+`korsak.dll` in the directory of the executable. On Linux, if the prefix is not
+in the loader's search path, set `LD_LIBRARY_PATH` or an rpath.
+
+Define `KORSAK_SHARED` when compiling against the Windows DLL. The shared CMake
+target and the `korsak.pc` of a shared-only install define it.
+
+`korsak_init()` can succeed without power notifications, for example in a
+container that blocks the system bus. Korsak then wipes before sleep only if the
+application sends the event. To make init fail instead, set `required_caps` to
+`KORSAK_CAP_POWER_EVENTS`. On Linux, add `KORSAK_CAP_SUSPEND_DELAY` to require
+the suspend delay too. Init checks these bits only once, so check
+`korsak_capabilities()` again before you restore secrets.
 
 ## Wipe a key on session lock
 

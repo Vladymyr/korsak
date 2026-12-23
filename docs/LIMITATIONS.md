@@ -103,7 +103,8 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
   allowed about 963 MiB). On Windows, the default minimum working set can allow
   only a few dozen locked pages. Quota exhaustion on either platform returns
   `KORSAK_ERR_LOCK`. Korsak leaves `RLIMIT_MEMLOCK` and working-set limits to
-  the application.
+  the application. A Windows application can raise its minimum working set with
+  `SetProcessWorkingSetSize`.
 - Reconstructing erased secrets belongs to the application and may require
   reauthentication. Keep workers paused until their keys are ready.
 - Callbacks must return normally. Shutdown stops new callbacks, waits for

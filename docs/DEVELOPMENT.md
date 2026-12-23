@@ -79,13 +79,9 @@ constants and `snake_case` internals) so the public API stays stable.
 | `KORSAK_SANITIZER` | Linux only. Empty by default. Set to `address` for ASan plus UBSan or `thread` for TSan. |
 
 With `add_subdirectory`, tests, examples and installation default to off.
-The targets are `korsak_static` and `korsak_shared`. Installed consumers use
-`find_package(korsak CONFIG REQUIRED)` and `korsak::korsak_static` or
-`korsak::korsak_shared`. In either setup, `korsak::korsak` selects the static
-library when available and the shared one otherwise. The Windows
-shared target sets `KORSAK_SHARED` for DLL consumers. For an installed Linux
-library, use `pkg-config --cflags --libs korsak` with its `pkgconfig` directory
-on `PKG_CONFIG_PATH`.
+The targets are `korsak_static`, `korsak_shared` and `korsak::korsak`, which
+selects the static library when available and the shared one otherwise. For an
+installed library, see [Use](../README.md#use).
 
 ## Linux verification
 
