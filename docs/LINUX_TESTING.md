@@ -8,7 +8,8 @@ the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 
 ## Results
 
-The [guest tests](#run-the-guest-tests) ran on 2026-12-21 with 1.2.2.
+The [guest tests](#run-the-guest-tests) ran on 2026-12-23 at commit `89bab19`,
+after 1.2.2.
 The [hardware tests](#run-the-hardware-tests) ran on one physical machine
 on 2026-12-06 with 1.0.1.
 
@@ -19,20 +20,20 @@ on 2026-12-06 with 1.0.1.
 | S1, suspend | 0 / 2,098 in RAM | `OK`, managed buffers zero, control intact, inhibitor reacquired. |
 | S2, hibernate | 0 / 2,098 in swap | Same boot ID and probe PID after resume from disk. `OK`, buffers zero, inhibitor reacquired. |
 | S3, ten S3 cycles | 0 secret hits in all dumps, at least 2,098 control hits per dump | All ten returned `OK` with zero buffers in the same process. |
-| S4, overrun | 34,853 / 2,098 in RAM | With a 2 s limit the probe received 1,950 ms. Quiesce took 4,000 ms on the monotonic clock and 18,030 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
+| S4, overrun | 34,852 / 2,098 in RAM | With a 2 s limit the probe received 1,950 ms. Quiesce took 4,000 ms on the monotonic clock and 20,364 ms on the boottime clock. The late wipe cleared memory after wake and reported `FAILED`. |
 | S5, direct `/sys/power/state` suspend | No image scan | No callbacks. Querying the result after wake changed `NONE -> UNKNOWN` once the clock offset had grown by more than 1 s. |
 | S6, refused quiesce | 34,853 / 2,098 in RAM | `FAILED`, secret intact on resume. |
-| S7, suspend-then-hibernate | 0 / 2,098 in S3 RAM and 0 / 2,098 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
-| S8, application hold across S3 | 0 / 2,098 in RAM | Sleep announcement to inhibitor release took 10.18 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
-| S9, s2idle | 0 / 2,098 in RAM | `OK`, buffers zero, control intact, inhibitor reacquired. Kernel logged `PM: suspend entry (s2idle)` and `PM: suspend exit`. `CLOCK_BOOTTIME - CLOCK_MONOTONIC` did not grow during about 5 s asleep, so clock checks cannot detect s2idle in this guest. |
+| S7, suspend-then-hibernate | 0 / 2,110 in S3 RAM and 0 / 2,110 in S4 swap | Same boot ID and PID. One quiesce/resume pair, `OK`, buffers zero. |
+| S8, application hold across S3 | 0 / 2,098 in RAM | Sleep announcement to inhibitor release took 12.03 ms with a 30 s limit. The inhibitor rearmed on wake. The probe received its only resume callback, with `OK`, after the application released its hold. |
+| S9, s2idle | 0 / 2,105 in RAM | `OK`, buffers zero, control intact, inhibitor reacquired. Kernel logged `PM: suspend entry (s2idle)` and `PM: suspend exit`. `CLOCK_BOOTTIME - CLOCK_MONOTONIC` did not grow during about 10 s asleep, so clock checks cannot detect s2idle in this guest. |
 
 | Interval (ms) | S1 | S2 | S3, ten cycles (min / median / max) | S7 | S9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `PrepareForSleep` send log to quiesce entry | -0.510 | 0.139 | 0.047 / 0.138 / 1.320 | 0.132 | 0.195 |
-| Quiesce callback | 0.250 | 0.010 | 0.006 / 0.008 / 0.011 | 0.007 | 0.011 |
-| Quiesce return to inhibitor release (includes wipe) | 0.284 | 0.089 | 0.060 / 0.511 / 3.738 | 0.621 | 0.681 |
-| Sleep announcement to inhibitor release | 1.918 | 0.438 | 0.523 / 0.955 / 4.777 | 0.971 | 1.167 |
-| Wake signal to resume callback (includes inhibitor reacquisition) | 5.564 | 31.347 | 5.447 / 7.188 / 16.360 | 4.363 | 8.300 |
+| `PrepareForSleep` send log to quiesce entry | -0.247 | 0.275 | -0.112 / 0.161 / 0.582 | -0.261 | 0.177 |
+| Quiesce callback | 0.011 | 0.012 | 0.007 / 0.010 / 0.023 | 0.327 | 0.009 |
+| Quiesce return to inhibitor release (includes wipe) | 1.263 | 0.077 | 0.093 / 0.494 / 1.904 | 0.421 | 0.692 |
+| Sleep announcement to inhibitor release | 1.926 | 0.929 | 0.406 / 1.094 / 2.454 | 1.158 | 1.205 |
+| Wake signal to resume callback (includes inhibitor reacquisition) | 4.646 | 33.314 | 3.439 / 8.169 / 12.725 | 28.067 | 27.756 |
 
 Logind logs the `PrepareForSleep` send after the send returns, so the probe can enter
 its callback first. Negative values in the first row come from that ordering.
