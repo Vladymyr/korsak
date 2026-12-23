@@ -85,7 +85,7 @@ installed library, see [Use](../README.md#use).
 
 ## Linux verification
 
-The verification script requires CMake 3.20 or later and Python 3.
+The verification script requires CMake 3.20 or later and Python 3.10 or later.
 
 ```sh
 KORSAK_JOBS=2 scripts/check.sh
@@ -94,6 +94,7 @@ KORSAK_JOBS=2 scripts/check.sh
 The [check script](../scripts/check.sh) runs GCC and Clang release builds with
 `-Werror`, ASan/UBSan, TSan, Valgrind on the unit tests and cppcheck on `src/`.
 It verifies zeroization with `-O3 -flto` for both `explicit_bzero` and the fallback.
+It also runs the Python unit tests of the VM harness under `vm/`.
 It recreates its build directories under `build-check/`. Override the parent
 directory with `KORSAK_CHECK_BUILD_DIR`.
 

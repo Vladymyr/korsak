@@ -8,6 +8,7 @@
 #   5. Valgrind memcheck (--leak-check=full --error-exitcode=1) on unit tests
 #   6. cppcheck static analysis on src/
 #   7. GCC -O3 -flto build + ctest, plus the same wipe check on the fallback
+#   8. Python unit tests of the VM harness
 #
 set -uo pipefail
 
@@ -173,6 +174,18 @@ check_lto_zeroize() {
     ctest --test-dir "$fallback" --no-tests=error --output-on-failure -R '^test_unit_zeroize$'
 }
 
+check_vm_python() {
+    local dir output rc=0
+    for dir in common linux windows; do
+        echo "--- vm/${dir} ---"
+        output="$(python3 -B -m unittest discover -s "${ROOT}/vm/${dir}" 2>&1)" || rc=1
+        printf '%s\n' "$output"
+        # Before Python 3.12, unittest exits 0 when it finds no tests.
+        grep -qE '^Ran [1-9][0-9]* tests? in ' <<<"$output" || rc=1
+    done
+    return "$rc"
+}
+
 run_step "gcc-release (-Werror) + ctest"       check_gcc_release
 run_step "clang-release (-Werror) + ctest"     check_clang_release
 run_step "asan+ubsan + ctest"                  check_asan
@@ -180,6 +193,7 @@ run_step "tsan + ctest"                        check_tsan
 run_step "valgrind (unit tests)"               check_valgrind_unit
 run_step "cppcheck (src/)"                     check_cppcheck
 run_step "gcc -O3 -flto zeroization + ctest"   check_lto_zeroize
+run_step "python unit tests (vm/)"             check_vm_python
 
 echo "========================================================================"
 echo "VERIFICATION SUMMARY"
