@@ -288,6 +288,29 @@ def decode_hiberfil(
     return report
 
 
+def image_counts(decoded: dict) -> dict:
+    """Return marker counts for the decoded image.
+
+    A page can occur twice, and the reassembled image keeps only the last copy.
+    The per-page count includes each copy, but it misses markers that cross pages.
+    """
+    pages = decoded["per_page_counts"]
+    image = decoded.get("decompressed_physical_counts") or pages
+    return {"secret": max(image["secret"], pages["secret"]), "control": image["control"]}
+
+
+def image_result(passed: bool, *images: dict) -> str:
+    """Report INCONCLUSIVE for a secret that occurs only outside the decoded image.
+
+    Such a secret can come from an earlier image in the unused file tail.
+    """
+    if not passed:
+        return "FAIL"
+    stray = any(decoded["raw_hiberfil_counts"]["secret"] and not image_counts(decoded)["secret"]
+                for decoded in images)
+    return "INCONCLUSIVE" if stray else "PASS"
+
+
 def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool = True) -> dict:
     """Run one S4 hibernation cycle (normal or refusal), extract & verify hiberfil.sys."""
     env = os.environ.copy()
@@ -357,7 +380,7 @@ def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool 
         "verification": verified,
         "timings": metrics(full),
     }
-    counts = decoded.get("decompressed_physical_counts") or decoded["per_page_counts"]
+    counts = image_counts(decoded)
     if mode == "normal":
         passed = (
             res == "OK"
@@ -372,7 +395,7 @@ def run_mode(out_dir: Path, mode: str, *, backend: str = "auto", keep_raw: bool 
             and counts["secret"] > 0
             and counts["control"] > 0
         )
-    result["result"] = "PASS" if passed else "FAIL"
+    result["result"] = image_result(passed, decoded)
     (out_dir / f"{mode}.hiberfil.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

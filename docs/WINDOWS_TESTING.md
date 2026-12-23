@@ -160,7 +160,8 @@ extracts `C:\hiberfil.sys` read-only from the powered-off qcow2 disk before the
 next boot changes its signature from `HIBR` to `WAKE`. It decodes the restore
 sets and counts markers within each page and across page boundaries. A smaller
 image can leave bytes from an earlier one in the unused file tail, so raw hits
-need not come from the current image. Each guest resumes from its original disk
+need not come from the current image. If a secret occurs only in the raw file, the
+result is `INCONCLUSIVE`. Each guest resumes from its original disk
 so the probe checks the same allocations.
 
 Install the hibernation decoder on the host for the Server disk-image checks or

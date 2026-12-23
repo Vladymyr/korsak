@@ -57,5 +57,26 @@ class DecodeTests(unittest.TestCase):
                 decode(invalid)
 
 
+class ResultTests(unittest.TestCase):
+    def test_secret_location(self):
+        # Secrets in the raw file, in the decoded pages and in the reassembled image.
+        cases = {
+            (0, 0, 0): (0, "PASS"),
+            (20, 0, 0): (0, "INCONCLUSIVE"),  # Unused file tail.
+            (20, 20, 0): (20, "FAIL"),  # A later copy replaced the page.
+            (0, 0, 1): (1, "FAIL"),  # The marker crosses two pages.
+            (0, 20, None): (20, "FAIL"),  # No reassembled image was kept.
+        }
+        for (raw, pages, image), (secret, result) in cases.items():
+            decoded = {"raw_hiberfil_counts": {"secret": raw, "control": 0},
+                       "per_page_counts": {"secret": pages, "control": 2099}}
+            if image is not None:
+                decoded["decompressed_physical_counts"] = {"secret": image, "control": 2112}
+            with self.subTest(raw=raw, pages=pages, image=image):
+                counts = hib.image_counts(decoded)
+                self.assertEqual(counts["secret"], secret)
+                self.assertEqual(hib.image_result(counts["secret"] == 0, decoded), result)
+
+
 if __name__ == "__main__":
     unittest.main()

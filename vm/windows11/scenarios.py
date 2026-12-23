@@ -388,7 +388,7 @@ def do_s4_hiberfil(out, name, *, options=(), refuse=False, keep_raw=True):
     res, verified, valid = resume_lines(contents, 1, refuse=refuse)
     probe.stop()
 
-    counts = decoded.get("decompressed_physical_counts") or decoded["per_page_counts"]
+    counts = hiberfil_verify.image_counts(decoded)
     if name == "c5":
         passed = slow_quiesce_passed(counts, res, valid)
     elif refuse:
@@ -396,7 +396,7 @@ def do_s4_hiberfil(out, name, *, options=(), refuse=False, keep_raw=True):
     else:
         passed = valid and counts["secret"] == 0 and counts["control"] > 0 and res == "OK"
     return {
-        "result": "PASS" if passed else "FAIL",
+        "result": hiberfil_verify.image_result(passed, decoded),
         "probe_pid": probe.pid,
         "hibernate_wall_s": hibernate_wall_s,
         "qmp_hibernate": qmp_ev,
@@ -442,6 +442,7 @@ def c4_sessions(out):
     if not use_s3 and not available("Hibernate", out):
         return {"result": "N/A", "reason": "Neither S3 nor S4 available"}
 
+    images = []
     s0 = Session0Probe(out, "c4-s0")
     s1 = None
     try:
@@ -483,9 +484,9 @@ def c4_sessions(out):
             hib_path = out / "c4-hiberfil.sys"
             raw_path = out / "c4-hiberfil.raw"
             hiberfil_verify.extract_from_qcow2(STATE / "windows.qcow2", hib_path)
-            hiberfil_verify.decode_hiberfil(hib_path, s1_init, out_raw=raw_path)
-            s0_counts = scan_image(raw_path, s0_init)
-            s1_counts = scan_image(raw_path, s1_init)
+            images = [hiberfil_verify.decode_hiberfil(hib_path, log, out_raw=raw_path)
+                      for log in (s0_init, s1_init)]
+            s0_counts, s1_counts = map(hiberfil_verify.image_counts, images)
             boot_guest()
             s0_log = s0.wait_for(b"EVENT=RESUME_RETURN cycle=1", timeout=120)
             s1_log = s1.wait_for(b"EVENT=RESUME_RETURN cycle=1", timeout=120)
@@ -516,7 +517,7 @@ def c4_sessions(out):
             and s1_valid
         )
         return {
-            "result": "PASS" if (s0_ok and s1_ok) else "FAIL",
+            "result": hiberfil_verify.image_result(s0_ok and s1_ok, *images),
             "transition": transition,
             "evidence_image": evidence_image,
             "session0": {
@@ -580,7 +581,7 @@ def c5_slow_quiesce(out):
         res_data = do_s4_hiberfil(out, "c5", options=("--slow-ms", "5000"), refuse=False, keep_raw=True)
         if res_data.get("result") == "N/A":
             return res_data
-        counts = res_data["decoded"].get("decompressed_physical_counts") or res_data["decoded"]["per_page_counts"]
+        counts = hiberfil_verify.image_counts(res_data["decoded"])
         wiped = counts["secret"] == 0
         res_data.update(transition_type="S4", waited_for_callback=wiped, truthful=res_data["result"] == "PASS")
         return res_data
@@ -652,7 +653,7 @@ def c6_five_cycles(out):
                 raw_path = out / "c6-5-hiberfil.raw"
                 hiberfil_verify.extract_from_qcow2(STATE / "windows.qcow2", hib_path)
                 decoded = hiberfil_verify.decode_hiberfil(hib_path, initial_log, out_raw=raw_path)
-                counts = decoded.get("decompressed_physical_counts") or decoded["per_page_counts"]
+                counts = hiberfil_verify.image_counts(decoded)
             boot_guest()
             contents = probe.wait_for(f"EVENT=RESUME_RETURN cycle={cycle}".encode(), timeout=120)
             res, verified, valid = resume_lines(contents, cycle)
@@ -672,7 +673,9 @@ def c6_five_cycles(out):
             save(out / "c6.json", {"transition_type": "S4", "cycles": cycles, "timings": metrics(contents)})
             print(f"C6 (S4) cycle {cycle}: {counts}, result={res}", flush=True)
         return {
-            "result": "PASS" if all(c["pass"] for c in cycles) else "FAIL",
+            "result": hiberfil_verify.image_result(
+                all(c["pass"] for c in cycles),
+                *(c["decoded"] for c in cycles if c["decoded"])),
             "transition_type": "S4",
             "cycles": cycles,
             "timings": metrics(contents),
