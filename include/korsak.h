@@ -210,10 +210,13 @@ KORSAK_API korsak_status korsak_free(void* ptr);
  * timely. KORSAK_ERR_QUIESCE_REFUSED leaves memory untouched and adds no hold.
  *
  * RESUME ignores budget_ms and releases the application hold. It calls
- * on_resume only when no OS hold remains. For a one-shot wipe, send RESUME
- * after a successful SUSPEND. Duplicate SUSPEND and unmatched RESUME return
- * KORSAK_ERR_STATE. An unknown event returns KORSAK_ERR_INVALID. Neither
- * changes the holds. KORSAK_OK on RESUME releases the application hold.
+ * on_resume only when no OS hold remains. An OS suspend that is already
+ * waiting takes its hold first, so RESUME can return KORSAK_OK with on_resume
+ * still to come after the OS wake. Do not wait for on_resume indefinitely:
+ * Windows might send no wake event after an aborted suspend. For a one-shot
+ * wipe, send RESUME after a successful SUSPEND. Duplicate SUSPEND and unmatched
+ * RESUME return KORSAK_ERR_STATE. An unknown event returns KORSAK_ERR_INVALID.
+ * Neither changes the holds. KORSAK_OK on RESUME releases the application hold.
  * KORSAK_ERR_STATE also covers an unavailable instance or shutdown canceling
  * either event. Shutdown discards holds and can wipe after a refusal.
  * Only pair RESUME with a successful SUSPEND. */

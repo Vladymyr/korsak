@@ -33,7 +33,7 @@ if(TARGET korsak_static AND MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_link_options(test_power_windows PRIVATE
         LINKER:--wrap=__imp_LoadLibraryExW LINKER:--wrap=__imp_GetProcAddress
         LINKER:--wrap=__imp_VirtualLock LINKER:--wrap=__imp_GetModuleHandleExA
-        LINKER:--wrap=__imp_GetTickCount64
+        LINKER:--wrap=__imp_GetTickCount64 LINKER:--wrap=__imp_SleepConditionVariableSRW
         LINKER:--wrap=__imp_QueryUnbiasedInterruptTime)
     add_test(NAME test_power_windows COMMAND test_power_windows)
     set_tests_properties(test_power_windows PROPERTIES LABELS unit TIMEOUT 30)

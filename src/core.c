@@ -26,6 +26,9 @@ static enum state g_state;
 static unsigned g_holders;
 static unsigned g_event_waiters;
 static bool g_event_busy;
+/* An OS prepare waits for the current event. Backends deliver their events one
+ * at a time, so a flag is enough. */
+static bool g_prepare_waiting;
 static bool g_wiped;
 static uint64_t g_generation;
 static korsak_config g_config;
@@ -271,16 +274,21 @@ static uint32_t quiesce_budget(uint64_t delay_usec, uint64_t start_mono) {
   return ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
 }
 
+/* Caller holds g_mu. Application events also yield to a waiting OS prepare. */
+static bool must_wait(bool app) {
+  return g_state != STOPPING && (g_event_busy || (app && g_prepare_waiting));
+}
+
 /* Caller holds g_mu. Shutdown closes admission and drains waiters before OFF,
  * so a later instance or a reusable fork child has no inherited waiters. */
-static void wait_for_event(void) {
-  if (!g_event_busy || g_state == STOPPING) {
+static void wait_for_event(bool app) {
+  if (!must_wait(app)) {
     return;
   }
   ++g_event_waiters;
   do {
     korsak_cond_wait(&g_event_done, &g_mu);
-  } while (g_event_busy && g_state != STOPPING);
+  } while (must_wait(app));
   if (--g_event_waiters == 0 && g_state == STOPPING) {
     korsak_cond_broadcast(&g_event_done);
   }
@@ -313,7 +321,7 @@ static void report_caps(void) {
 
 void korsak_power_report(void) {
   korsak_mutex_lock(&g_mu);
-  wait_for_event();
+  wait_for_event(false);
   report_caps();
   korsak_mutex_unlock(&g_mu);
 }
@@ -351,7 +359,13 @@ static bool quiesce(uint32_t budget) {
 
 void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono, bool wake) {
   korsak_mutex_lock(&g_mu);
-  wait_for_event();
+  /* Without priority, an application RESUME could rebuild secrets just before
+   * sleep. Waiters cannot run before this function records the OS hold,
+   * because it keeps g_mu or sets g_event_busy until then. */
+  g_prepare_waiting = true;
+  wait_for_event(false);
+  g_prepare_waiting = false;
+  korsak_cond_broadcast(&g_event_done);
   if (g_state == OFF || g_state == STOPPING) {
     /* Returning can release the OS delay. */
     wipe_if_stopping();
@@ -403,7 +417,7 @@ static void resume(void) {
 
 static bool power_resume(bool backend_lost) {
   korsak_mutex_lock(&g_mu);
-  wait_for_event();
+  wait_for_event(false);
   bool handled = false;
   if (g_state == STARTING) {
     g_preparing_at_start = false;
@@ -439,7 +453,7 @@ korsak_status korsak_notify(korsak_event event, uint32_t budget_ms) {
   }
 
   korsak_mutex_lock(&g_mu);
-  wait_for_event();
+  wait_for_event(true);
   korsak_status status = KORSAK_ERR_STATE;
   if (g_state == ACTIVE || g_state == TRANSITION) {
     bool app_holds = (g_holders & APP_HOLD) != 0;

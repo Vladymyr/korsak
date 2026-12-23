@@ -134,6 +134,20 @@ ULONGLONG(WINAPI* __wrap___imp_GetTickCount64)
 BOOL(WINAPI* __wrap___imp_QueryUnbiasedInterruptTime)
 (PULONGLONG) = awake_time_with_simulated_preemption;
 
+/* Signaled when a thread is about to wait for another event in the core. The
+ * caller still holds the core lock, which the wait releases atomically. */
+static HANDLE g_core_wait;
+extern BOOL(WINAPI* __real___imp_SleepConditionVariableSRW)(PCONDITION_VARIABLE,
+                                                            PSRWLOCK, DWORD,
+                                                            ULONG);
+static BOOL WINAPI observe_core_wait(PCONDITION_VARIABLE cond, PSRWLOCK lock,
+                                     DWORD timeout, ULONG flags) {
+  if (g_core_wait) CHECK(SetEvent(g_core_wait));
+  return __real___imp_SleepConditionVariableSRW(cond, lock, timeout, flags);
+}
+BOOL(WINAPI* __wrap___imp_SleepConditionVariableSRW)
+(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG) = observe_core_wait;
+
 struct callbacks {
   unsigned quiesces;
   unsigned resumes;
@@ -198,6 +212,13 @@ static unsigned WINAPI suspend_worker(void* arg) {
 static unsigned WINAPI app_suspend_worker(void* arg) {
   korsak_status expected = *(korsak_status*)arg;
   CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == expected);
+  return 0;
+}
+
+static unsigned WINAPI app_one_shot_worker(void* arg) {
+  (void)arg;
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
   return 0;
 }
 
@@ -375,6 +396,50 @@ static void verify_shared_holds(void) {
   CHECK(state.quiesces == 6 && state.resumes == 3);
 }
 
+/* An application RESUME must not overtake an OS suspend that already waits.
+ * Otherwise on_resume could rebuild secrets just before sleep. The order of the
+ * two threads after quiesce is a race, so repeat it. */
+static void verify_waiting_os_suspend_goes_first(void) {
+  enum { ROUNDS = 20 };
+  struct callbacks state = {.accept = true, .app_quiesce = true};
+  korsak_config config = {.on_quiesce = on_quiesce,
+                          .on_resume = on_resume,
+                          .user = &state,
+                          .required_caps = KORSAK_CAP_POWER_EVENTS};
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  unsigned char zero[BLOCK_SIZE] = {0};
+  void *block, *out;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  state.quiesce_entered = CreateEventW(NULL, FALSE, FALSE, NULL);
+  state.quiesce_continue = CreateEventW(NULL, FALSE, FALSE, NULL);
+  HANDLE core_wait = CreateEventW(NULL, FALSE, FALSE, NULL);
+  CHECK(state.quiesce_entered && state.quiesce_continue && core_wait);
+  for (unsigned round = 1; round <= ROUNDS; ++round) {
+    memset(block, 0xa5, BLOCK_SIZE);
+    HANDLE app =
+        (HANDLE)_beginthreadex(NULL, 0, app_one_shot_worker, NULL, 0, NULL);
+    CHECK(app &&
+          WaitForSingleObject(state.quiesce_entered, WAIT_MS) == WAIT_OBJECT_0);
+    CHECK(ResetEvent(core_wait));
+    g_core_wait = core_wait;
+    HANDLE os = (HANDLE)_beginthreadex(NULL, 0, suspend_worker, NULL, 0, NULL);
+    CHECK(os && WaitForSingleObject(core_wait, WAIT_MS) == WAIT_OBJECT_0);
+    CHECK(SetEvent(state.quiesce_continue));
+    CHECK(WaitForSingleObject(app, WAIT_MS) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(os, WAIT_MS) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(app) && CloseHandle(os));
+    g_core_wait = NULL;
+    CHECK(state.quiesces == round && state.resumes == round - 1);
+    CHECK(memcmp(block, zero, sizeof(zero)) == 0);
+    CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+    send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+    CHECK(state.resumes == round && state.result == KORSAK_SANITIZE_OK);
+  }
+  CHECK(CloseHandle(core_wait) && CloseHandle(state.quiesce_entered) &&
+        CloseHandle(state.quiesce_continue));
+  CHECK(korsak_shutdown() == KORSAK_OK);
+}
+
 static void verify_stale_user_resume(void) {
   struct callbacks state = {.accept = true};
   korsak_config config = {
@@ -517,6 +582,7 @@ int main(void) {
   CHECK(korsak_shutdown() == KORSAK_OK);
   verify_application_events();
   verify_shared_holds();
+  verify_waiting_os_suspend_goes_first();
   verify_stale_user_resume();
   puts("Windows power callback tests passed");
   return EXIT_SUCCESS;
