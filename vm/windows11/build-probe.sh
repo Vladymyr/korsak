@@ -4,6 +4,16 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 state=${KORSAK_WINDOWS_DIR:-"$HOME/korsak-vms/windows11"}
 ref=${KORSAK_GIT_REF:-HEAD}
+
+# This script deletes $state/src and $state/build. Resolve symbolic links before
+# the comparison, and refuse before anything is created or deleted.
+real_repo=$(realpath -- "$repo")
+real_state=$(realpath -m -- "$state")
+if [[ "$real_state/" == "$real_repo/"* ||
+    "$real_repo/" == "$real_state/src/"* || "$real_repo/" == "$real_state/build/"* ]]; then
+    printf 'Refusing KORSAK_WINDOWS_DIR=%s: it overlaps the repository %s\n' "$state" "$repo" >&2
+    exit 1
+fi
 mkdir -p -- "$state"
 state=$(cd -- "$state" && pwd)
 
