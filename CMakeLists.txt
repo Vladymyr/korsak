@@ -161,6 +161,13 @@ elseif(KORSAK_INSTALL)
         string(APPEND korsak_pc_libs_extra " ${korsak_pc_libs_private}")
         set(korsak_pc_libs_private "")
     endif()
+    set(korsak_pc_library korsak)
+    if(WIN32 AND NOT KORSAK_BUILD_STATIC)
+        set(korsak_pc_cflags_extra " -DKORSAK_SHARED")
+        if(MSVC)
+            set(korsak_pc_library korsak_import)
+        endif()
+    endif()
     install(TARGETS ${korsak_targets} EXPORT korsakTargets
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

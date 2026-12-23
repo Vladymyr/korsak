@@ -7,6 +7,6 @@ Description: Power-state-aware secure memory management
 Version: @PROJECT_VERSION@
 Requires: @korsak_pc_requires@
 Requires.private: @korsak_pc_requires_private@
-Libs: -L${libdir} -lkorsak@korsak_pc_libs_extra@
+Libs: -L${libdir} -l@korsak_pc_library@@korsak_pc_libs_extra@
 Libs.private: @korsak_pc_libs_private@
-Cflags: -I${includedir}
+Cflags: -I${includedir}@korsak_pc_cflags_extra@
