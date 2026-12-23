@@ -13,8 +13,9 @@ under QEMU. For Linux tests, see [Linux power tests](LINUX_TESTING.md).
 The [guest tests](#run-the-guest-tests) ran on 2026-12-23, after 1.2.2: Server 2022
 at commit `a7f32c1` and Windows 11 at `fc45cf5`, which have the same library code.
 The [hardware tests](#run-the-hardware-tests) ran on 2026-12-06 with 1.0.1.
-H1 passed again on 2026-12-21 at commit `54df183`, which loads PowrProf at run
-time: `OK`, `all_zero=1`, `control_intact=1`, 59,717 ms `sleep_bias` growth.
+H1 and H4 passed again on 2026-12-23 at commit `76e8b43`, in one S3 sleep with
+58,812 ms `sleep_bias` growth: H1 `OK` with `all_zero=1`, H4 `FAILED` with
+`secret_intact=1`. A trace probe in the same sleep logged one `PBT_APMSUSPEND`.
 
 Shutdown wipes before it unregisters PowrProf. The automated PowrProf wrapper
 test covers this interval because the guest cannot time sleep that precisely.
@@ -68,7 +69,7 @@ of 2026-12-12 with 1.1.2.
 | Toolchain | Result |
 | --- | --- |
 | MSYS2 UCRT64, GCC 16.2.0, CMake 4.5.1, Ninja, Release and Debug | No warnings. 4/4 tests passed: `test_unit_windows`, `test_unit_windows_shared`, `test_power_windows`, `example_session_lock`. The same build passes under Wine. |
-| MSVC 19.44.35230 (Visual Studio 2022 17.14.47), Windows SDK 10.0.26100.0, Visual Studio generator, `-A x64` | On 2026-12-21 at `3084128`: no `/W4` warnings in Debug or Release. 3/3 tests passed in each (`test_power_windows` requires GNU ld `--wrap`). `dumpbin` shows Control Flow Guard in the Release `korsak.dll`. |
+| MSVC 19.44.35230 (Visual Studio 2022 17.14.47), Windows SDK 10.0.26100.0, Visual Studio generator, `-A x64` | On 2026-12-23 at `76e8b43`: no `/W4` warnings in Debug or Release. 3/3 tests passed in each (`test_power_windows` requires GNU ld `--wrap`). `dumpbin` shows Control Flow Guard in the Release `korsak.dll`. |
 | MSVC ARM64 | Not built; the installed Visual Studio lacks the ARM64 tools. |
 
 | ID | Transition | Options | `timeout_ms` | `elapsed_awake_ms` | `sleep_bias` growth | Result |
