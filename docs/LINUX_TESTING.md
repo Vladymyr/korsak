@@ -11,7 +11,7 @@ the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 The [guest tests](#run-the-guest-tests) ran on 2026-12-23 at commit `ef58813`,
 after 1.2.2.
 The [hardware tests](#run-the-hardware-tests) ran on one physical machine
-on 2026-12-06 with 1.0.1.
+on 2026-12-23 at commit `f5fec04` (1.2.3).
 
 ### Guest results
 
@@ -54,22 +54,25 @@ Polkit granted `org.freedesktop.login1.inhibit-delay-sleep` to non-session user
 
 | Item | Value |
 | --- | --- |
-| Machine | x64 with the proprietary NVIDIA driver (`nvidia-suspend.service` and `nvidia-resume.service` enabled) |
+| Machine | x64 laptop with the proprietary NVIDIA driver (`nvidia-suspend.service` and `nvidia-resume.service` enabled) |
 | OS | Ubuntu 24.04-based, kernel 7.0, systemd 255 |
 | Sleep states | `freeze mem disk`, `mem_sleep` `s2idle [deep]`. No resume device, so logind reports hibernation unavailable. |
 | Logind delay limit | 5 s |
 
 | Transition | Options | Callback | Asleep | Result |
 | --- | --- | --- | ---: | --- |
-| `systemctl suspend`, two cycles | none | 4,950 ms budget, returned `true` in under 1 ms | 259 s, 35 s | `OK` both times, `all_zero=1`, `control_intact=1`. Inhibitor rearmed after each wake. |
-| `systemctl suspend` | `--refuse` | Returned `false` | 49 s | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
-| `systemctl suspend` | `--slow-ms 8000` | Logind logged the delay timeout at 5 s and suspended. The callback returned `true` after wake: 8,387 ms monotonic, 42,926 ms boottime. | 35 s | `FAILED`, `all_zero=1`, `control_intact=1` |
+| `systemctl suspend`, two cycles | none | 4,950 ms and 4,949 ms budget, returned `true` in under 1 ms | 60 s, 48 s | `OK` both times, `all_zero=1`, `control_intact=1`. Inhibitor rearmed after each wake. |
+| `systemctl suspend` | `--refuse` | Returned `false` | 60 s | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
+| `systemctl suspend` | `--slow-ms 8000` | Logind logged the delay timeout at 5 s and suspended. The callback returned `true` after wake: 8,184 ms monotonic, 55,850 ms boottime. | 48 s | `FAILED`, `all_zero=1`, `control_intact=1` |
+
+The probes shared two sleeps: the first with `--refuse`, the second with `--slow-ms 8000`,
+and the probe without options in both. Each sleep produced one quiesce and one resume per probe.
 
 An unprivileged desktop user ran the Release probe with `--require-all-caps`. It
 reported `caps=0xf` and held the `korsak` delay inhibitor. The managed mapping
 showed `Locked: 8 kB` and `VmFlags` with `lo` and `dd`. Asleep is the growth of
-`CLOCK_BOOTTIME - CLOCK_MONOTONIC`. The kernel entered deep S3 every time and a
-keypress woke it. Each probe shut down with status 0 and released its inhibitor.
+`CLOCK_BOOTTIME - CLOCK_MONOTONIC`. The kernel entered deep S3 both
+times. Each probe shut down with status 0 and released its inhibitor.
 
 ## Run the guest tests
 
