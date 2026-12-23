@@ -493,9 +493,13 @@ static void verify_os_suspend_during_wipe_goes_first(void) {
                           .user = &state,
                           .required_caps = KORSAK_CAP_POWER_EVENTS};
   CHECK(korsak_init(&config) == KORSAK_OK);
+  unsigned char zero[BLOCK_SIZE] = {0};
+  void* block;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
   g_lock_wait = CreateEventW(NULL, FALSE, FALSE, NULL);
   CHECK(g_lock_wait);
   for (unsigned round = 1; round <= ROUNDS; ++round) {
+    memset(block, 0xa5, BLOCK_SIZE);
     g_wiping_thread = GetCurrentThreadId();
     CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
     CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
@@ -503,6 +507,7 @@ static void verify_os_suspend_during_wipe_goes_first(void) {
     CHECK(g_late_suspend &&
           WaitForSingleObject(g_late_suspend, WAIT_MS) == WAIT_OBJECT_0);
     CHECK(state.quiesces == round && state.resumes == round - 1);
+    CHECK(memcmp(block, zero, sizeof(zero)) == 0);
     CHECK(CloseHandle(g_late_suspend));
     g_late_suspend = NULL;
     g_core_lock = NULL;
@@ -598,6 +603,17 @@ static void verify_suspend_after_aborted_refusal(void) {
   g_added_sleep_ms += 1500;
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   CHECK(state.resumes == 1 && state.result == KORSAK_SANITIZE_OK);
+
+  /* If the system slept after the refusal, the later wipe came too late. */
+  memcpy(block, dirty, sizeof(dirty));
+  state.accept = false;
+  send_event(g_notification, PBT_APMSUSPEND);
+  g_added_sleep_ms += 1500;
+  state.accept = true;
+  send_event(g_notification, PBT_APMSUSPEND);
+  CHECK(state.quiesces == 5 && memcmp(block, zero, sizeof(zero)) == 0);
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  CHECK(state.resumes == 2 && state.result == KORSAK_SANITIZE_FAILED);
   CHECK(korsak_shutdown() == KORSAK_OK);
 }
 
