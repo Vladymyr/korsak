@@ -67,7 +67,10 @@ typedef enum korsak_sanitize_result {
                                  lost mid-cycle). Never treat as OK. */
 } korsak_sanitize_result;
 
-/* Capabilities (bitmask). Queried live with korsak_capabilities(). */
+/* Capabilities (bitmask) from korsak_capabilities(). Init sets the LOCK and
+ * NODUMP bits from a one-page probe, so they do not promise quota for later
+ * allocations. Each allocation applies its own protections or fails. The other
+ * bits can change after init. */
 #define KORSAK_CAP_LOCK (1u << 0)         /* allocations are locked in RAM */
 #define KORSAK_CAP_NODUMP (1u << 1)       /* excluded from process core dumps */
 #define KORSAK_CAP_POWER_EVENTS (1u << 2) /* pre-suspend notifications live */
