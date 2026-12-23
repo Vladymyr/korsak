@@ -26,6 +26,7 @@ struct notification {
 
 static struct notification g_notification;
 static bool g_suspend_on_register;
+static bool g_resume_on_register;
 static bool g_registration_fails;
 static bool fail_unregister, fail_pin, fail_lock, fail_load;
 static unsigned pins;
@@ -62,6 +63,9 @@ static DWORD WINAPI register_notification(DWORD flags, HANDLE recipient,
   *registration = &g_notification;
   if (g_suspend_on_register) {
     send_event(g_notification, PBT_APMSUSPEND);
+  }
+  if (g_resume_on_register) {
+    send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   }
   return ERROR_SUCCESS;
 }
@@ -519,11 +523,19 @@ int main(void) {
   g_registration_fails = true;
   CHECK(korsak_init(&config) == KORSAK_ERR_UNSUPPORTED);
   g_registration_fails = false;
+  void* block;
   g_suspend_on_register = true;
+  /* A complete sleep cycle during init leaves no OS hold behind. */
+  g_resume_on_register = true;
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  g_resume_on_register = false;
+  CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_NONE);
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
+  CHECK(state.quiesces == 0 && state.resumes == 0);
+  CHECK(korsak_shutdown() == KORSAK_OK);
   CHECK(korsak_init(&config) == KORSAK_OK);
   g_suspend_on_register = false;
   CHECK(korsak_capabilities() == (KORSAK_CAP_LOCK | KORSAK_CAP_POWER_EVENTS));
-  void* block;
   CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_ERR_SUSPENDING);
   CHECK(state.quiesces == 0);
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
