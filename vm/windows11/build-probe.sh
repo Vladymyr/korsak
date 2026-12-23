@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+script=$(realpath -- "${BASH_SOURCE[0]}")
+repo=$(cd -- "$(dirname -- "$script")/../.." && pwd -P)
 state=${KORSAK_WINDOWS_DIR:-"$HOME/korsak-vms/windows11"}
 ref=${KORSAK_GIT_REF:-HEAD}
 
 # This script deletes $state/src and $state/build. Refuse a state directory that
-# overlaps the repository before anything is created or deleted. Then use only
-# the resolved path, because cd resolves "link/.." in a different way.
-repo=$(realpath -- "$repo")
+# overlaps a checkout of this repository before anything is created or deleted.
+# Then use only the resolved path, because cd resolves "link/.." in a different
+# way.
 state=$(realpath -m -- "$state")
-if [[ "$state/" == "$repo/"* ||
-    "$repo/" == "$state/src/"* || "$repo/" == "$state/build/"* ]]; then
-    printf 'Refusing KORSAK_WINDOWS_DIR=%s: it overlaps the repository %s\n' "$state" "$repo" >&2
-    exit 1
-fi
+worktrees=$(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p')
+while IFS= read -r root; do
+    if [[ "$state/" == "$root/"* ||
+        "$root/" == "$state/src/"* || "$root/" == "$state/build/"* ]]; then
+        printf 'Refusing KORSAK_WINDOWS_DIR=%s: it overlaps the checkout %s\n' "$state" "$root" >&2
+        exit 1
+    fi
+done <<<"$repo"$'\n'"$worktrees"
 mkdir -p -- "$state"
 
 commit=$(git -C "$repo" rev-parse --verify "${ref}^{commit}")
