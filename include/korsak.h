@@ -117,6 +117,9 @@ typedef enum korsak_sanitize_result {
  * suspension has already occurred. To refuse, undo any partial pause before
  * returning false. Korsak then leaves memory untouched and records
  * KORSAK_SANITIZE_FAILED. An application refusal may have no matching resume.
+ * If a wake overlaps the next sleep after an OS refusal, Linux calls on_quiesce
+ * again with timeout_ms 0, without on_resume between the calls. The result is
+ * then KORSAK_SANITIZE_UNKNOWN, also if the application refuses again.
  *
  * on_resume(user, result) runs when the last hold ends, including after an
  * OS refusal. Losing the backend during an OS hold sets the result to
