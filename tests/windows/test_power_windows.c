@@ -29,8 +29,10 @@ static bool g_suspend_on_register;
 static bool g_registration_fails;
 static bool fail_unregister, fail_pin, fail_lock, fail_load;
 static unsigned pins;
+static SIZE_T g_locked_size;
 extern BOOL(WINAPI* __real___imp_VirtualLock)(LPVOID, SIZE_T);
 static BOOL WINAPI lock_pages(LPVOID addr, SIZE_T size) {
+  g_locked_size = size;
   return !fail_lock && __real___imp_VirtualLock(addr, size);
 }
 BOOL(WINAPI* __wrap___imp_VirtualLock)(LPVOID, SIZE_T) = lock_pages;
@@ -526,6 +528,12 @@ int main(void) {
   CHECK(state.quiesces == 0);
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   CHECK(state.resumes == 1 && state.result == KORSAK_SANITIZE_UNKNOWN);
+
+  SYSTEM_INFO system;
+  GetSystemInfo(&system);
+  CHECK(korsak_alloc(2 * (size_t)system.dwPageSize + 1, &block) == KORSAK_OK);
+  CHECK(g_locked_size == 3 * (SIZE_T)system.dwPageSize);
+  CHECK(korsak_free(block) == KORSAK_OK);
 
   CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
   unsigned char dirty[BLOCK_SIZE], zero[BLOCK_SIZE] = {0};

@@ -58,6 +58,12 @@ static bool quiesce(void* user, uint32_t timeout_ms) {
   return false;
 }
 
+static bool accept_quiesce(void* user, uint32_t timeout_ms) {
+  (void)user;
+  (void)timeout_ms;
+  return true;
+}
+
 static void resume(void* user, korsak_sanitize_result result) {
   (void)user;
   (void)result;
@@ -104,6 +110,19 @@ static void* dirty_allocation(void) {
   g_observed = block;
 #endif
   return block;
+}
+
+static void test_multipage_wipe(void) {
+  SYSTEM_INFO system;
+  GetSystemInfo(&system);
+  size_t size = 2 * (size_t)system.dwPageSize + 1;
+  void* block;
+  CHECK(korsak_alloc(size, &block) == KORSAK_OK);
+  memset(block, 0xA5, size);
+  CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, 1000) == KORSAK_OK);
+  CHECK(all_zero(block, size));
+  CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
+  CHECK(korsak_free(block) == KORSAK_OK);
 }
 
 int main(void) {
@@ -163,8 +182,10 @@ int main(void) {
   CHECK(g_observed != NULL && korsak_capabilities() == 0);
 #endif
   CHECK(korsak_capabilities() == 0);
+  config.on_quiesce = accept_quiesce;
   CHECK(korsak_init(&config) == KORSAK_OK);
   CHECK(korsak_last_sanitize() == KORSAK_SANITIZE_NONE);
+  test_multipage_wipe();
   CHECK(korsak_shutdown() == KORSAK_OK);
 
 #ifdef KORSAK_WRAP_VIRTUAL_FREE
