@@ -29,6 +29,7 @@ static bool g_suspend_on_register;
 static bool g_resume_on_register;
 static bool g_registration_fails;
 static bool fail_unregister, fail_pin, fail_lock, fail_load;
+static bool registered;
 static unsigned pins;
 static SIZE_T g_locked_size;
 extern BOOL(WINAPI* __real___imp_VirtualLock)(LPVOID, SIZE_T);
@@ -39,6 +40,8 @@ static BOOL WINAPI lock_pages(LPVOID addr, SIZE_T size) {
 BOOL(WINAPI* __wrap___imp_VirtualLock)(LPVOID, SIZE_T) = lock_pages;
 extern BOOL(WINAPI* __real___imp_GetModuleHandleExA)(DWORD, LPCSTR, HMODULE*);
 static BOOL WINAPI pin(DWORD flags, LPCSTR name, HMODULE* module) {
+  CHECK(flags == (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                  GET_MODULE_HANDLE_EX_FLAG_PIN));
   pins++;
   return !fail_pin && __real___imp_GetModuleHandleExA(flags, name, module);
 }
@@ -56,11 +59,13 @@ static void send_event(struct notification notification, ULONG event) {
 static DWORD WINAPI register_notification(DWORD flags, HANDLE recipient,
                                           PHPOWERNOTIFY registration) {
   CHECK(flags == callback_flag);
+  CHECK(!registered); /* Init first retries a failed unregistration. */
   if (g_registration_fails) {
     return ERROR_ACCESS_DENIED;
   }
   memcpy(&g_notification, recipient, sizeof(g_notification));
   *registration = &g_notification;
+  registered = true;
   if (g_suspend_on_register) {
     send_event(g_notification, PBT_APMSUSPEND);
   }
@@ -78,6 +83,7 @@ static DWORD WINAPI unregister_notification(HPOWERNOTIFY registration) {
   for (size_t i = 0; g_wiped_before_unregister && i < BLOCK_SIZE; ++i) {
     CHECK(g_wiped_before_unregister[i] == 0);
   }
+  registered = false;
   /* Model a notification racing unregistration. */
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   return ERROR_SUCCESS;
