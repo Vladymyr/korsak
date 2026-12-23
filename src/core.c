@@ -280,9 +280,10 @@ static uint32_t quiesce_budget(uint64_t delay_usec, uint64_t start_mono) {
   return ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
 }
 
-/* Caller holds g_mu. Application events also yield to a waiting OS prepare. */
+/* Caller holds g_mu. Application events also yield to a waiting OS prepare.
+ * Never wait during init, because a failed init does not drain waiters. */
 static bool must_wait(bool app) {
-  return g_state != STOPPING &&
+  return (g_state == ACTIVE || g_state == TRANSITION) &&
          (g_event_busy || (app && korsak_atomic_load(&g_prepare_waiting)));
 }
 

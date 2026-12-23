@@ -74,10 +74,21 @@ __attribute__((used)) int __wrap_sd_bus_process(sd_bus* bus,
 static _Thread_local bool g_sleep_in_wipe;
 static atomic_bool g_expect_prepare_lock;
 
+/* Armed during init. Before each lock of the event thread, send an application
+ * event. One of these locks follows the priority flag of a startup prepare. */
+static atomic_bool g_notify_in_init;
+static _Thread_local bool g_test_thread;
+static _Thread_local bool g_notifying;
+
 int __real_pthread_mutex_lock(pthread_mutex_t* mutex);
 __attribute__((used)) int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
   /* The event thread has read the prepare and is about to enter the core. */
   if (g_prepare_signal) atomic_store(&g_expect_prepare_lock, false);
+  if (atomic_load(&g_notify_in_init) && !g_test_thread && !g_notifying) {
+    g_notifying = true;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
+    g_notifying = false;
+  }
   return __real_pthread_mutex_lock(mutex);
 }
 
@@ -131,6 +142,9 @@ static atomic_bool g_expect_core_wait;
 int __real_pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex);
 __attribute__((used)) int __wrap_pthread_cond_wait(pthread_cond_t* cond,
                                                    pthread_mutex_t* mutex) {
+  TEST_ASSERT_MSG(!g_notifying, "application event waited during init");
+  /* The event thread waits for activation. */
+  if (!g_test_thread) atomic_store(&g_notify_in_init, false);
   atomic_store(&g_expect_core_wait, false);
   return __real_pthread_cond_wait(cond, mutex);
 }
@@ -499,6 +513,25 @@ static void test_os_suspend_during_wipe_goes_first(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+/* A failed init does not drain waiters, so an event that waited could reach the
+ * next instance. */
+static void test_notify_never_waits_in_init(void) {
+  struct callbacks c = {.accept = true};
+  korsak_config config = {.on_quiesce = on_quiesce,
+                          .on_resume = on_resume,
+                          .user = &c,
+                          .required_caps = KORSAK_CAP_POWER_EVENTS};
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+  atomic_store(&g_notify_in_init, true);
+  TEST_ASSERT_STATUS(korsak_init(&config), KORSAK_OK);
+  TEST_ASSERT(!atomic_load(&g_notify_in_init));
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+  os_resume();
+  TEST_ASSERT(c.quiesces == 0 && c.resumes == 1);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 static void* shutdown_worker(void* arg) {
   _Atomic bool* finished = arg;
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
@@ -578,6 +611,7 @@ static void test_shutdown_during_app_resume(void) {
 }
 
 int main(void) {
+  g_test_thread = true;
   g_bus = dbus_test_open_system();
   TEST_ASSERT(dbus_test_set_delay_max_usec(g_bus, LOGIND_DELAY_MS * 1000ULL) ==
               0);
@@ -593,6 +627,7 @@ int main(void) {
   test_run("waiting_os_suspend_goes_first", test_waiting_os_suspend_goes_first);
   test_run("os_suspend_during_wipe_goes_first",
            test_os_suspend_during_wipe_goes_first);
+  test_run("notify_never_waits_in_init", test_notify_never_waits_in_init);
   test_run("shutdown_during_app_quiesce", test_shutdown_during_app_quiesce);
   test_run("shutdown_during_app_resume", test_shutdown_during_app_resume);
   sd_bus_unref(g_bus);
