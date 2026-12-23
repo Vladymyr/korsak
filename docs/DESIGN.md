@@ -4,12 +4,17 @@
 
 > For a managed allocation that was successfully registered, if the operating system delivers
 > a supported pre-suspend event (directly or through the application's `korsak_notify`), the
-> application quiesces (`on_quiesce` returns `true`), and
-> Korsak finishes its non-elidable wipe before suspension begins, then that allocation contains
+> application quiesces (`on_quiesce` returns `true`),
+> Korsak finishes its non-elidable wipe before suspension begins, and the application does not
+> write to the allocation between that wipe and suspension, then that allocation contains
 > only zeroes at the point of suspension. `on_resume` / `korsak_last_sanitize()` report
 > `KORSAK_SANITIZE_OK` only when the wipe finished and the clock check measured at most
 > 50 ms of sleep since init or the last resume (D7). A shorter sleep before the wipe
 > ends can go undetected.
+
+In rare cases, `on_resume` runs before the system sleeps. An application that
+restores secrets there can lose the guarantee. See the
+[notification limits](LIMITATIONS.md#power-notifications).
 
 The application owns all accesses through a Korsak pointer. Worker synchronization
 and callback permissions are part of the [public API](../include/korsak.h).
