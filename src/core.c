@@ -26,9 +26,9 @@ static enum state g_state;
 static unsigned g_holders;
 static unsigned g_event_waiters;
 static bool g_event_busy;
-/* An OS prepare waits for the current event. Backends deliver their events one
- * at a time, so a flag is enough. */
-static bool g_prepare_waiting;
+/* An OS prepare waits for g_mu or the current event. Backends deliver their
+ * events one at a time, so a flag is enough. */
+static korsak_atomic_u32 g_prepare_waiting;
 static bool g_wiped;
 static uint64_t g_generation;
 static korsak_config g_config;
@@ -276,7 +276,8 @@ static uint32_t quiesce_budget(uint64_t delay_usec, uint64_t start_mono) {
 
 /* Caller holds g_mu. Application events also yield to a waiting OS prepare. */
 static bool must_wait(bool app) {
-  return g_state != STOPPING && (g_event_busy || (app && g_prepare_waiting));
+  return g_state != STOPPING &&
+         (g_event_busy || (app && korsak_atomic_load(&g_prepare_waiting)));
 }
 
 /* Caller holds g_mu. Shutdown closes admission and drains waiters before OFF,
@@ -358,13 +359,15 @@ static bool quiesce(uint32_t budget) {
 }
 
 void korsak_power_prepare(uint64_t delay_usec, uint64_t start_mono, bool wake) {
-  korsak_mutex_lock(&g_mu);
   /* Without priority, an application RESUME could rebuild secrets just before
-   * sleep. Waiters cannot run before this function records the OS hold,
-   * because it keeps g_mu or sets g_event_busy until then. */
-  g_prepare_waiting = true;
+   * sleep. Set the flag before locking, because the application's wipe can hold
+   * g_mu and its RESUME could lock g_mu again first. Waiters cannot run before
+   * this function records the OS hold, because it keeps g_mu or sets
+   * g_event_busy until then. */
+  korsak_atomic_store(&g_prepare_waiting, 1);
+  korsak_mutex_lock(&g_mu);
   wait_for_event(false);
-  g_prepare_waiting = false;
+  korsak_atomic_store(&g_prepare_waiting, 0);
   korsak_cond_broadcast(&g_event_done);
   if (g_state == OFF || g_state == STOPPING) {
     /* Returning can release the OS delay. */

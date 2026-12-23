@@ -123,7 +123,38 @@ static unsigned g_preempt_reads;
 extern ULONGLONG(WINAPI* __real___imp_GetTickCount64)(void);
 extern BOOL(WINAPI* __real___imp_QueryUnbiasedInterruptTime)(PULONGLONG);
 
+/* Send an OS suspend while this thread holds the core lock after its wipe.
+ * The clock check there makes the first biased read of an application SUSPEND.
+ * Continue only when the OS thread is about to wait for that lock. */
+static DWORD g_wiping_thread;
+static PSRWLOCK g_core_lock;
+static HANDLE g_late_suspend, g_lock_wait;
+static unsigned WINAPI suspend_worker(void* arg);
+/* MinGW-w64 headers can declare this function without dllimport, so wrap both
+ * the direct call and the import. */
+extern void(WINAPI* __real___imp_AcquireSRWLockExclusive)(PSRWLOCK);
+VOID WINAPI __wrap_AcquireSRWLockExclusive(PSRWLOCK lock);
+VOID WINAPI __wrap_AcquireSRWLockExclusive(PSRWLOCK lock) {
+  if (g_wiping_thread == GetCurrentThreadId()) {
+    if (!g_late_suspend) g_core_lock = lock;
+  } else if (g_core_lock && lock == g_core_lock) {
+    CHECK(SetEvent(g_lock_wait));
+  }
+  __real___imp_AcquireSRWLockExclusive(lock);
+}
+void(WINAPI* __wrap___imp_AcquireSRWLockExclusive)(PSRWLOCK) =
+    __wrap_AcquireSRWLockExclusive;
+
+static void send_late_suspend(void) {
+  if (g_wiping_thread != GetCurrentThreadId() || g_late_suspend) return;
+  g_late_suspend =
+      (HANDLE)_beginthreadex(NULL, 0, suspend_worker, NULL, 0, NULL);
+  CHECK(g_late_suspend &&
+        WaitForSingleObject(g_lock_wait, WAIT_MS) == WAIT_OBJECT_0);
+}
+
 static ULONGLONG WINAPI uptime_with_simulated_sleep(void) {
+  send_late_suspend();
   ULONGLONG now =
       __real___imp_GetTickCount64() + g_added_awake_ms + g_added_sleep_ms;
   if (g_preempt_reads > 0) {
@@ -452,6 +483,36 @@ static void verify_waiting_os_suspend_goes_first(void) {
   CHECK(korsak_shutdown() == KORSAK_OK);
 }
 
+/* The same rule applies when the OS suspend arrives during the application's
+ * wipe and waits for the core lock instead of the event. */
+static void verify_os_suspend_during_wipe_goes_first(void) {
+  enum { ROUNDS = 20 };
+  struct callbacks state = {.accept = true, .app_quiesce = true};
+  korsak_config config = {.on_quiesce = on_quiesce,
+                          .on_resume = on_resume,
+                          .user = &state,
+                          .required_caps = KORSAK_CAP_POWER_EVENTS};
+  CHECK(korsak_init(&config) == KORSAK_OK);
+  g_lock_wait = CreateEventW(NULL, FALSE, FALSE, NULL);
+  CHECK(g_lock_wait);
+  for (unsigned round = 1; round <= ROUNDS; ++round) {
+    g_wiping_thread = GetCurrentThreadId();
+    CHECK(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET) == KORSAK_OK);
+    CHECK(korsak_notify(KORSAK_EVENT_RESUME, 0) == KORSAK_OK);
+    g_wiping_thread = 0;
+    CHECK(g_late_suspend &&
+          WaitForSingleObject(g_late_suspend, WAIT_MS) == WAIT_OBJECT_0);
+    CHECK(state.quiesces == round && state.resumes == round - 1);
+    CHECK(CloseHandle(g_late_suspend));
+    g_late_suspend = NULL;
+    g_core_lock = NULL;
+    send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+    CHECK(state.resumes == round && state.result == KORSAK_SANITIZE_OK);
+  }
+  CHECK(CloseHandle(g_lock_wait));
+  CHECK(korsak_shutdown() == KORSAK_OK);
+}
+
 static void verify_stale_user_resume(void) {
   struct callbacks state = {.accept = true};
   korsak_config config = {
@@ -644,6 +705,7 @@ int main(void) {
   verify_application_events();
   verify_shared_holds();
   verify_waiting_os_suspend_goes_first();
+  verify_os_suspend_during_wipe_goes_first();
   verify_stale_user_resume();
   verify_suspend_after_aborted_refusal();
   puts("Windows power callback tests passed");
