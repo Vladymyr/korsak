@@ -201,6 +201,33 @@ static void test_overlapping_wake(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+/* The wake cannot end the OS hold, so the refused secrets must not stay in
+ * memory for the next sleep. */
+static void test_overlapping_wake_retries_refusal(void) {
+  struct callbacks c = {0};
+  void* secret = init_instance(&c);
+  os_suspend();
+  /* A duplicate prepare is not a new sleep. A retry here would either count a
+   * third quiesce or end with a result other than UNKNOWN. */
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+  TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
+
+  atomic_store(&c.accept, true);
+  unsigned previous = atomic_load(&g_os_resumes);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  wait_dispatch(&g_os_resumes, previous);
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  TEST_ASSERT(c.quiesces == 2 && c.budget == 0 && c.resumes == 0);
+  TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+  os_resume();
+  TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 static void test_late_wake_zero_budget(void) {
   struct callbacks c = {.accept = true};
   (void)init_instance(&c);
@@ -471,6 +498,8 @@ int main(void) {
   TEST_ASSERT(dbus_test_set_delay_max_usec(g_bus, LOGIND_DELAY_MS * 1000ULL) ==
               0);
   test_run("overlapping_wake", test_overlapping_wake);
+  test_run("overlapping_wake_retries_refusal",
+           test_overlapping_wake_retries_refusal);
   test_run("late_wake_zero_budget", test_late_wake_zero_budget);
   test_run("shared_app_first", test_shared_app_first);
   test_run("shared_os_first", test_shared_os_first);
