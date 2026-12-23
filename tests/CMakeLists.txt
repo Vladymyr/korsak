@@ -31,7 +31,7 @@ endfunction()
 function(korsak_add_integration_test name src)
     add_executable(${name} ${src})
     korsak_configure_test_target(${name} korsak_static)
-    target_link_libraries(${name} PRIVATE PkgConfig::SYSTEMD)
+    target_link_libraries(${name} PRIVATE PkgConfig::KORSAK_SYSTEMD)
     add_test(NAME ${name}
         COMMAND "${PROJECT_SOURCE_DIR}/scripts/run_with_mock_logind.sh" $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES
