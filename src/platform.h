@@ -35,14 +35,15 @@ static inline void korsak_cond_broadcast(korsak_cond* cond) {
   WakeAllConditionVariable(cond);
 }
 
-typedef volatile LONG korsak_atomic_caps;
+typedef volatile LONG korsak_atomic_u32;
 
-static inline uint32_t korsak_caps_load(korsak_atomic_caps* caps) {
-  return (uint32_t)InterlockedCompareExchange(caps, 0, 0);
+static inline uint32_t korsak_atomic_load(korsak_atomic_u32* object) {
+  return (uint32_t)InterlockedCompareExchange(object, 0, 0);
 }
 
-static inline void korsak_caps_store(korsak_atomic_caps* caps, uint32_t value) {
-  (void)InterlockedExchange(caps, (LONG)value);
+static inline void korsak_atomic_store(korsak_atomic_u32* object,
+                                       uint32_t value) {
+  (void)InterlockedExchange(object, (LONG)value);
 }
 
 static inline bool korsak_clock_usec(bool includes_sleep, uint64_t* usec) {
@@ -89,16 +90,16 @@ static inline void korsak_cond_broadcast(korsak_cond* cond) {
   pthread_cond_broadcast(cond);
 }
 
-_Static_assert(ATOMIC_INT_LOCK_FREE == 2,
-               "32-bit capabilities must be lock-free");
-typedef _Atomic uint32_t korsak_atomic_caps;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "32-bit atomics must be lock-free");
+typedef _Atomic uint32_t korsak_atomic_u32;
 
-static inline uint32_t korsak_caps_load(korsak_atomic_caps* caps) {
-  return atomic_load_explicit(caps, memory_order_relaxed);
+static inline uint32_t korsak_atomic_load(korsak_atomic_u32* object) {
+  return atomic_load_explicit(object, memory_order_relaxed);
 }
 
-static inline void korsak_caps_store(korsak_atomic_caps* caps, uint32_t value) {
-  atomic_store_explicit(caps, value, memory_order_relaxed);
+static inline void korsak_atomic_store(korsak_atomic_u32* object,
+                                       uint32_t value) {
+  atomic_store_explicit(object, value, memory_order_relaxed);
 }
 
 static inline bool korsak_clock_usec(bool includes_sleep, uint64_t* usec) {

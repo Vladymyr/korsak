@@ -34,7 +34,7 @@ static uint64_t g_generation;
 static korsak_config g_config;
 static struct korsak_block* g_blocks;
 static struct korsak_block* g_unreleased;
-static korsak_atomic_caps g_caps;
+static korsak_atomic_u32 g_caps;
 static korsak_sanitize_result g_last_result;
 static uint32_t g_memory_caps;
 static uint32_t g_power_caps;
@@ -154,11 +154,11 @@ static void wipe_if_stopping(void) {
 static void publish_caps(void) {
   uint32_t caps = g_memory_caps | g_power_caps;
   if (g_state == ACTIVE || g_state == TRANSITION) {
-    korsak_caps_store(&g_caps, caps);
+    korsak_atomic_store(&g_caps, caps);
   } else if (g_state == STOPPING) {
     /* Teardown may only withdraw capabilities, never advertise one that
      * a backend acquired after shutdown began. */
-    korsak_caps_store(&g_caps, korsak_caps_load(&g_caps) & caps);
+    korsak_atomic_store(&g_caps, korsak_atomic_load(&g_caps) & caps);
   }
 }
 
@@ -297,7 +297,7 @@ static void wait_for_event(bool app) {
 #ifndef _WIN32
 /* Caller holds g_mu and owns the event window or has waited for it. */
 static void report_caps(void) {
-  uint32_t caps = korsak_caps_load(&g_caps);
+  uint32_t caps = korsak_atomic_load(&g_caps);
   korsak_caps_fn callback = g_config.on_caps_change;
   if (g_state != ACTIVE || g_power_updating || !callback ||
       caps == g_reported_caps) {
@@ -736,7 +736,7 @@ korsak_status korsak_shutdown(void) {
   korsak_mutex_lock(&g_mu);
   g_memory_caps = 0;
   g_config = (korsak_config){0};
-  korsak_caps_store(&g_caps, 0);
+  korsak_atomic_store(&g_caps, 0);
   g_last_result = KORSAK_SANITIZE_NONE; /* never report a previous instance */
   g_state = OFF;
   korsak_mutex_unlock(&g_mu);
@@ -744,7 +744,7 @@ korsak_status korsak_shutdown(void) {
 }
 
 uint32_t korsak_capabilities(void) {
-  return forked() ? 0 : korsak_caps_load(&g_caps);
+  return forked() ? 0 : korsak_atomic_load(&g_caps);
 }
 
 korsak_sanitize_result korsak_last_sanitize(void) {
