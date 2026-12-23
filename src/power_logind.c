@@ -168,9 +168,11 @@ static bool monitor_owner(struct logind* logind, bool wake) {
   logind->sleeping = preparing != 0;
   if (preparing) {
     /* Init takes an OS hold before opening allocation. During recovery,
-     * quiesce with zero budget. The matching wake re-arms and resumes. */
-    korsak_power_set_events(true);
+     * quiesce with zero budget. The matching wake re-arms and resumes.
+     * Prepare first: it claims priority over an application RESUME before it
+     * waits for the core lock. */
     korsak_power_prepare(0, 0, wake);
+    korsak_power_set_events(true);
     logind->inhibited = false;
   } else if (wake) {
     (void)korsak_power_resume();

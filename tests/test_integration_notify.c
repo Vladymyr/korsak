@@ -74,6 +74,38 @@ __attribute__((used)) int __wrap_sd_bus_process(sd_bus* bus,
 static _Thread_local bool g_sleep_in_wipe;
 static atomic_bool g_expect_prepare_lock;
 
+/* Armed by a test. The event thread reads PreparingForSleep as true, then waits
+ * for an application wipe before it enters the core. */
+static atomic_bool g_hold_sleep_state;
+static atomic_bool g_app_wiping;
+static _Thread_local bool g_sleep_state_read;
+
+static void wait_flag(atomic_bool* flag, bool value, const char* message) {
+  uint64_t deadline = test_now_ns() + 2000000000ULL;
+  while (atomic_load(flag) != value) {
+    TEST_ASSERT_MSG(test_now_ns() < deadline, "%s", message);
+    test_sleep_ms(1);
+  }
+}
+
+int __real_sd_bus_get_property_trivial(sd_bus* bus, const char* destination,
+                                       const char* path, const char* interface,
+                                       const char* member, sd_bus_error* error,
+                                       char type, void* value);
+__attribute__((used)) int __wrap_sd_bus_get_property_trivial(
+    sd_bus* bus, const char* destination, const char* path,
+    const char* interface, const char* member, sd_bus_error* error, char type,
+    void* value) {
+  int status = __real_sd_bus_get_property_trivial(
+      bus, destination, path, interface, member, error, type, value);
+  if (status >= 0 && strcmp(member, "PreparingForSleep") == 0 && *(int*)value &&
+      atomic_exchange(&g_hold_sleep_state, false)) {
+    wait_flag(&g_app_wiping, true, "application did not wipe");
+    g_sleep_state_read = true;
+  }
+  return status;
+}
+
 /* Armed during init. Before each lock of the event thread, send an application
  * event. One of these locks follows the priority flag of a startup prepare. */
 static atomic_bool g_notify_in_init;
@@ -83,7 +115,10 @@ static _Thread_local bool g_notifying;
 int __real_pthread_mutex_lock(pthread_mutex_t* mutex);
 __attribute__((used)) int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
   /* The event thread has read the prepare and is about to enter the core. */
-  if (g_prepare_signal) atomic_store(&g_expect_prepare_lock, false);
+  if (g_prepare_signal || g_sleep_state_read) {
+    g_sleep_state_read = false;
+    atomic_store(&g_expect_prepare_lock, false);
+  }
   if (atomic_load(&g_notify_in_init) && !g_test_thread && !g_notifying) {
     g_notifying = true;
     TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
@@ -115,18 +150,23 @@ static void emit_sleep_in_wipe(void) {
   atomic_store(&g_expect_prepare_lock, true);
   send_unrelated_signals();
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
-  uint64_t deadline = test_now_ns() + 2000000000ULL;
-  while (atomic_load(&g_expect_prepare_lock)) {
-    TEST_ASSERT_MSG(test_now_ns() < deadline,
-                    "OS suspend was not read during the application wipe");
-    test_sleep_ms(1);
-  }
+  wait_flag(&g_expect_prepare_lock, false,
+            "OS suspend was not read during the application wipe");
+}
+
+static _Thread_local bool g_sleep_state_in_wipe;
+static void release_sleep_state_in_wipe(void) {
+  g_sleep_state_in_wipe = false;
+  atomic_store(&g_expect_prepare_lock, true);
+  atomic_store(&g_app_wiping, true);
+  wait_flag(&g_expect_prepare_lock, false, "event thread did not continue");
 }
 
 int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
 __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
                                                struct timespec* time) {
   if (g_sleep_in_wipe) emit_sleep_in_wipe();
+  if (g_sleep_state_in_wipe) release_sleep_state_in_wipe();
   int status = __real_clock_gettime(clock_id, time);
   if (status == 0 && clock_id == CLOCK_BOOTTIME) {
     time->tv_sec += (time_t)atomic_load(&g_sleep_seconds);
@@ -513,6 +553,34 @@ static void test_os_suspend_during_wipe_goes_first(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+/* The same rule applies when the event thread learns of the sleep from logind's
+ * property instead of the signal. */
+static void test_sleep_state_during_wipe_goes_first(void) {
+  enum { ROUNDS = 20 };
+  struct callbacks c = {.accept = true};
+  void* secret = init_instance(&c);
+  for (unsigned round = 1; round <= ROUNDS; ++round) {
+    test_fill_pattern(secret, 128, 42);
+    TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+    atomic_store(&g_app_wiping, false);
+    atomic_store(&g_hold_sleep_state, true);
+    unsigned previous = atomic_load(&g_os_resumes);
+    TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+    wait_flag(&g_hold_sleep_state, false, "sleep state was not read");
+    g_sleep_state_in_wipe = true;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 100), KORSAK_OK);
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+    wait_dispatch(&g_os_resumes, previous);
+    TEST_ASSERT_MSG(c.resumes == round - 1,
+                    "round %u: on_resume ran before the OS suspend", round);
+    TEST_ASSERT(c.quiesces == round && test_is_all_zero(secret, 128));
+    TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+    os_resume();
+    TEST_ASSERT(c.resumes == round && c.result == KORSAK_SANITIZE_UNKNOWN);
+  }
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 /* A failed init does not drain waiters, so an event that waited could reach the
  * next instance. */
 static void test_notify_never_waits_in_init(void) {
@@ -627,6 +695,8 @@ int main(void) {
   test_run("waiting_os_suspend_goes_first", test_waiting_os_suspend_goes_first);
   test_run("os_suspend_during_wipe_goes_first",
            test_os_suspend_during_wipe_goes_first);
+  test_run("sleep_state_during_wipe_goes_first",
+           test_sleep_state_during_wipe_goes_first);
   test_run("notify_never_waits_in_init", test_notify_never_waits_in_init);
   test_run("shutdown_during_app_quiesce", test_shutdown_during_app_quiesce);
   test_run("shutdown_during_app_resume", test_shutdown_during_app_resume);
