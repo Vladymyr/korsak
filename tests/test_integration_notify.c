@@ -68,9 +68,54 @@ __attribute__((used)) int __wrap_sd_bus_process(sd_bus* bus,
   return __real_sd_bus_process(bus, message);
 }
 
+/* Armed by the application thread before a SUSPEND. Its next clock read follows
+ * the wipe and still holds the core lock. The OS suspend must reach the core
+ * before that lock is free. */
+static _Thread_local bool g_sleep_in_wipe;
+static atomic_bool g_expect_prepare_lock;
+
+int __real_pthread_mutex_lock(pthread_mutex_t* mutex);
+__attribute__((used)) int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
+  /* The event thread has read the prepare and is about to enter the core. */
+  if (g_prepare_signal) atomic_store(&g_expect_prepare_lock, false);
+  return __real_pthread_mutex_lock(mutex);
+}
+
+/* Send every connection a signal that Korsak must skip. */
+static void send_unrelated_signals(void) {
+  char** names;
+  TEST_ASSERT(sd_bus_list_names(g_bus, &names, NULL) >= 0);
+  for (char** name = names; *name; ++name) {
+    sd_bus_message* msg = NULL;
+    if (**name == ':') {
+      TEST_ASSERT(sd_bus_message_new_signal(g_bus, &msg, "/test", "org.test",
+                                            "Unrelated") >= 0);
+      TEST_ASSERT(sd_bus_message_set_destination(msg, *name) >= 0);
+      TEST_ASSERT(sd_bus_send(g_bus, msg, NULL) >= 0);
+      sd_bus_message_unref(msg);
+    }
+    free(*name);
+  }
+  free(names);
+}
+
+static void emit_sleep_in_wipe(void) {
+  g_sleep_in_wipe = false;
+  atomic_store(&g_expect_prepare_lock, true);
+  send_unrelated_signals();
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
+  uint64_t deadline = test_now_ns() + 2000000000ULL;
+  while (atomic_load(&g_expect_prepare_lock)) {
+    TEST_ASSERT_MSG(test_now_ns() < deadline,
+                    "OS suspend was not read during the application wipe");
+    test_sleep_ms(1);
+  }
+}
+
 int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
 __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
                                                struct timespec* time) {
+  if (g_sleep_in_wipe) emit_sleep_in_wipe();
   int status = __real_clock_gettime(clock_id, time);
   if (status == 0 && clock_id == CLOCK_BOOTTIME) {
     time->tv_sec += (time_t)atomic_load(&g_sleep_seconds);
@@ -427,6 +472,33 @@ static void test_waiting_os_suspend_goes_first(void) {
   TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
 }
 
+/* The same rule applies when the OS suspend arrives during the application's
+ * wipe and waits for the core lock instead of the event. */
+static void test_os_suspend_during_wipe_goes_first(void) {
+  enum { ROUNDS = 20 };
+  struct callbacks c = {.accept = true};
+  void* secret = init_instance(&c);
+  /* After a full cycle, the event thread has finished its startup. */
+  os_suspend();
+  os_resume();
+  c.quiesces = c.resumes = 0;
+  for (unsigned round = 1; round <= ROUNDS; ++round) {
+    test_fill_pattern(secret, 128, 42);
+    unsigned previous = atomic_load(&g_os_prepared);
+    g_sleep_in_wipe = true;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 100), KORSAK_OK);
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+    wait_dispatch(&g_os_prepared, previous);
+    TEST_ASSERT_MSG(c.resumes == round - 1,
+                    "round %u: on_resume ran before the OS suspend", round);
+    TEST_ASSERT(c.quiesces == round && test_is_all_zero(secret, 128));
+    TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+    os_resume();
+    TEST_ASSERT(c.resumes == round && c.result == KORSAK_SANITIZE_OK);
+  }
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 static void* shutdown_worker(void* arg) {
   _Atomic bool* finished = arg;
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
@@ -519,6 +591,8 @@ int main(void) {
   test_run("os_prepare_during_app_callback",
            test_os_prepare_during_app_callback);
   test_run("waiting_os_suspend_goes_first", test_waiting_os_suspend_goes_first);
+  test_run("os_suspend_during_wipe_goes_first",
+           test_os_suspend_during_wipe_goes_first);
   test_run("shutdown_during_app_quiesce", test_shutdown_during_app_quiesce);
   test_run("shutdown_during_app_resume", test_shutdown_during_app_resume);
   sd_bus_unref(g_bus);

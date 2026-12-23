@@ -23,6 +23,8 @@ static korsak_cond g_event_done = KORSAK_COND_INIT;
 static KORSAK_THREAD_LOCAL enum callback g_callback;
 
 static enum state g_state;
+/* Set with STOPPING, so korsak_power_stopping need not lock g_mu before then. */
+static korsak_atomic_u32 g_stopping;
 static unsigned g_holders;
 static unsigned g_event_waiters;
 static bool g_event_busy;
@@ -218,6 +220,10 @@ bool korsak_power_ready(void) {
 }
 
 bool korsak_power_stopping(void) {
+  /* An application's wipe can hold g_mu. If the event thread waited for it
+   * here with PrepareForSleep unread, that application's RESUME could run
+   * before korsak_power_prepare claims priority. */
+  if (!korsak_atomic_load(&g_stopping)) return false;
   korsak_mutex_lock(&g_mu);
   /* The event loop closes the inhibitor as it exits. */
   wipe_if_stopping();
@@ -533,6 +539,7 @@ korsak_status korsak_init(const korsak_config* config) {
     return KORSAK_ERR_STATE;
   }
   g_state = STARTING;
+  korsak_atomic_store(&g_stopping, 0);
   ++g_generation;
   g_config = *config;
   g_holders = 0;
@@ -582,6 +589,7 @@ korsak_status korsak_init(const korsak_config* config) {
       status = KORSAK_OK;
     } else {
       g_state = STOPPING;
+      korsak_atomic_store(&g_stopping, 1);
       status = KORSAK_ERR_UNSUPPORTED;
     }
 #ifndef _WIN32
@@ -706,6 +714,7 @@ korsak_status korsak_shutdown(void) {
     return KORSAK_ERR_STATE;
   }
   g_state = STOPPING;
+  korsak_atomic_store(&g_stopping, 1);
   korsak_cond_broadcast(&g_event_done);
   while (g_event_busy || g_event_waiters != 0) {
     korsak_cond_wait(&g_event_done, &g_mu);
