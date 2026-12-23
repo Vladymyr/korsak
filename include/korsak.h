@@ -173,6 +173,9 @@ typedef struct korsak_config {
 KORSAK_API korsak_status korsak_init(const korsak_config* config);
 
 /* Allocate size bytes of zero-filled, page-aligned, locked memory.
+ * Do not change the protection, locking or mapping of the pages. Each wipe
+ * writes to them, so a read-only page crashes the process before Korsak wipes
+ * the remaining blocks.
  * Linux requires process core-dump exclusion. Windows has no per-region
  * equivalent and never advertises KORSAK_CAP_NODUMP. Failure to apply a
  * required protection fails the allocation. A Windows working-set quota
