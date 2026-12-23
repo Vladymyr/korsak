@@ -99,7 +99,8 @@ the suspend delay too. Init checks these bits only once, so check
 
 [examples/session_lock.c](examples/session_lock.c) guards a 32-byte key with a
 lock. The quiesce callback refuses immediately if a worker holds the lock.
-Otherwise it sets a flag that keeps workers out until resume. The build above
+Otherwise it clears `key_ready`, which keeps workers out until the application
+rebuilds the key. The example does not rebuild it. The build above
 compiles it, and CTest runs it. Run it on an awake system. With MSVC the
 program is `build-msvc\examples\Release\session_lock.exe`.
 
