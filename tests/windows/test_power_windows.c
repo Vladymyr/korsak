@@ -694,6 +694,9 @@ int main(void) {
   send_event(g_notification, PBT_APMSUSPEND);
   CHECK(memcmp(block, zero, sizeof(zero)) == 0);
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  fail_lock = true;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_ERR_LOCK && !block);
+  fail_lock = false;
   CHECK(state.quiesces == 3 && state.resumes == 5 &&
         state.result == KORSAK_SANITIZE_FAILED);
   state.sleep_in_quiesce_ms = 0;
