@@ -85,7 +85,9 @@ typedef enum korsak_sanitize_result {
  * korsak_notify ends the last hold. korsak_notify calls callbacks
  * synchronously on its caller's thread. on_quiesce and
  * on_resume can run on different threads.
- * Use a gate flag and condition variable or a semaphore across the pair.
+ * Use a gate flag with a mutex and condition variable across the pair. Do not
+ * post a semaphore in on_resume. It can run without an accepted on_quiesce, and
+ * the extra post would let a worker run during a later wipe.
  * Never hold a thread-owned lock across callbacks (including pthread_mutex,
  * pthread_rwlock, SRWLOCK or std::mutex). Never wait for a thread entering
  * korsak_notify or korsak_shutdown. Return normally from each callback.
@@ -133,6 +135,8 @@ typedef enum korsak_sanitize_result {
  * An unmatched OS wake also gives UNKNOWN when no hold exists or the next
  * prepare overlaps the wake.
  * Managed memory may be accessed again at the same addresses. After an accepted
+ * Without an accepted quiesce, memory can still hold the secrets and workers
+ * can still be using them. Synchronize with the workers before changing it.
  * quiesce, reconstruct secrets in the zeroed buffers only when safe. Backend
  * loss can trigger on_resume before sleep. In that case, independently verify
  * that it is safe to restore secrets. For any result other than
