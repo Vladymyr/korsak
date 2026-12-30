@@ -119,6 +119,10 @@ FARPROC(WINAPI* __wrap___imp_GetProcAddress)(HMODULE, LPCSTR) = resolve;
 enum { PREEMPT_MS = 64 };
 static ULONGLONG g_added_awake_ms;
 static unsigned g_preempt_reads;
+/* The same number of losses, but between the first unbiased read and the
+ * biased read. */
+static unsigned g_preempt_before_reads;
+static bool g_awake_clock_fails;
 
 extern ULONGLONG(WINAPI* __real___imp_GetTickCount64)(void);
 extern BOOL(WINAPI* __real___imp_QueryUnbiasedInterruptTime)(PULONGLONG);
@@ -155,6 +159,10 @@ static void send_late_suspend(void) {
 
 static ULONGLONG WINAPI uptime_with_simulated_sleep(void) {
   send_late_suspend();
+  if (g_preempt_before_reads > 0) {
+    --g_preempt_before_reads;
+    g_added_awake_ms += PREEMPT_MS;
+  }
   ULONGLONG now =
       __real___imp_GetTickCount64() + g_added_awake_ms + g_added_sleep_ms;
   if (g_preempt_reads > 0) {
@@ -165,7 +173,7 @@ static ULONGLONG WINAPI uptime_with_simulated_sleep(void) {
 }
 
 static BOOL WINAPI awake_time_with_simulated_preemption(PULONGLONG ticks) {
-  if (!__real___imp_QueryUnbiasedInterruptTime(ticks)) {
+  if (g_awake_clock_fails || !__real___imp_QueryUnbiasedInterruptTime(ticks)) {
     return FALSE;
   }
   *ticks += g_added_awake_ms * 10000u; /* 100 ns units */
@@ -558,6 +566,13 @@ static void verify_stale_user_resume(void) {
   CHECK(state.resumes == 1);
   CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
 
+  /* Nor may preemption before each biased read of the resume sample. */
+  g_preempt_before_reads = 4;
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(g_preempt_before_reads == 0);
+  CHECK(state.resumes == 1);
+  CHECK(korsak_alloc(1, &out) == KORSAK_ERR_SUSPENDING);
+
   g_added_sleep_ms += 5000;
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   CHECK(state.resumes == 2);
@@ -568,6 +583,21 @@ static void verify_stale_user_resume(void) {
   g_added_sleep_ms += 1500;
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
   CHECK(state.resumes == 4 && state.result == KORSAK_SANITIZE_UNKNOWN);
+
+  /* Without a clock, a user resume proves no sleep and is ignored. */
+  send_event(g_notification, PBT_APMSUSPEND);
+  g_added_sleep_ms += 1500;
+  g_awake_clock_fails = true;
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 4);
+  g_awake_clock_fails = false;
+  send_event(g_notification, PBT_APMRESUMESUSPEND);
+  CHECK(state.resumes == 5);
+  /* An automatic resume is never dropped as a duplicate of the user resume. */
+  g_awake_clock_fails = true;
+  send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
+  g_awake_clock_fails = false;
+  CHECK(state.resumes == 6 && state.result == KORSAK_SANITIZE_UNKNOWN);
   CHECK(korsak_shutdown() == KORSAK_OK);
 }
 
@@ -664,6 +694,9 @@ int main(void) {
   CHECK(korsak_alloc(2 * (size_t)system.dwPageSize + 1, &block) == KORSAK_OK);
   CHECK(g_locked_size == 3 * (SIZE_T)system.dwPageSize);
   CHECK(korsak_free(block) == KORSAK_OK);
+  fail_lock = true;
+  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_ERR_LOCK && !block);
+  fail_lock = false;
 
   CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_OK);
   unsigned char dirty[BLOCK_SIZE], zero[BLOCK_SIZE] = {0};
@@ -694,9 +727,6 @@ int main(void) {
   send_event(g_notification, PBT_APMSUSPEND);
   CHECK(memcmp(block, zero, sizeof(zero)) == 0);
   send_event(g_notification, PBT_APMRESUMEAUTOMATIC);
-  fail_lock = true;
-  CHECK(korsak_alloc(BLOCK_SIZE, &block) == KORSAK_ERR_LOCK && !block);
-  fail_lock = false;
   CHECK(state.quiesces == 3 && state.resumes == 5 &&
         state.result == KORSAK_SANITIZE_FAILED);
   state.sleep_in_quiesce_ms = 0;
