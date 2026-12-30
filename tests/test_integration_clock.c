@@ -23,6 +23,11 @@
 static _Atomic int64_t boot_shift_usec;
 static atomic_bool boot_clock_fails;
 static _Thread_local unsigned preempt_sample;
+/* While nonzero, counts this thread's clock reads. The thread then loses
+ * PREEMPT_USEC of awake time after the middle read of each sample attempt. */
+enum { PREEMPT_USEC = 200000 };
+static _Thread_local unsigned slow_reads;
+static _Atomic int64_t awake_shift_usec;
 
 int __real_clock_gettime(clockid_t clock_id, struct timespec* time);
 __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
@@ -36,11 +41,16 @@ __attribute__((used)) int __wrap_clock_gettime(clockid_t clock_id,
     if (preempt_sample == 1 && clock_id == CLOCK_MONOTONIC) time->tv_sec--;
     preempt_sample++;
   }
-  if (status == 0 && clock_id == CLOCK_BOOTTIME) {
-    int64_t shift = atomic_load(&boot_shift_usec);
+  if (status == 0 &&
+      (clock_id == CLOCK_BOOTTIME || clock_id == CLOCK_MONOTONIC)) {
+    int64_t shift = atomic_load(&awake_shift_usec);
+    if (clock_id == CLOCK_BOOTTIME) shift += atomic_load(&boot_shift_usec);
     int64_t nsec = (int64_t)time->tv_nsec + (shift % 1000000) * 1000;
     time->tv_sec += (time_t)(shift / 1000000 + nsec / 1000000000);
     time->tv_nsec = (long)(nsec % 1000000000);
+  }
+  if (slow_reads && slow_reads++ % 3 == 2) {
+    atomic_fetch_add(&awake_shift_usec, PREEMPT_USEC);
   }
   return status;
 }
@@ -416,11 +426,36 @@ static void test_detection_threshold(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+/* Preemption in every attempt must not hide a sleep, neither in the baseline
+ * nor in the sample after the wipe. */
+static void test_preempted_samples_stay_conservative(void) {
+  cb_reset();
+  korsak_config cfg = config();
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  for (int i = 0; i < 2; i++) {
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+    slow_reads = i == 0;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+    TEST_ASSERT_EQ_U32(slow_reads, i == 0 ? 13u : 0u);
+    slow_reads = i == 1;
+    simulate_suspend_usec(100000);
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 0), KORSAK_OK);
+    TEST_ASSERT_EQ_U32(slow_reads, i == 1 ? 13u : 0u);
+    slow_reads = 0;
+    TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_OK);
+    TEST_ASSERT_EQ_U32(g_cb.last_result, KORSAK_SANITIZE_FAILED);
+  }
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  atomic_store(&awake_shift_usec, 0);
+}
+
 int main(void) {
   TEST_ASSERT(pthread_mutex_init(&g_cb.mu, NULL) == 0);
   test_cond_init_monotonic(&g_cb.cv);
   test_run("startup_snapshot", test_startup_snapshot);
   test_run("detection_threshold", test_detection_threshold);
+  test_run("preempted_samples_stay_conservative",
+           test_preempted_samples_stay_conservative);
   test_run("unknown_sleep_state", test_unknown_sleep_state);
   test_run("suspend_while_prepare_queued", test_suspend_while_prepare_queued);
   test_run("unobserved_suspend_reported_lazily",
