@@ -159,19 +159,25 @@ static bool monitor_owner(struct logind* logind, bool wake) {
   if (!read_sleep_state(logind, &preparing)) {
     return false;
   }
+  uint64_t delay_usec = 0;
+  uint64_t start_mono = 0;
   if (!preparing && !logind->inhibited) {
+    bool timed = korsak_clock_usec(false, &start_mono);
     if (korsak_power_stopping() || !connect_owner(logind) ||
         !read_sleep_state(logind, &preparing)) {
       return false;
     }
+    /* logind refuses a delay lock once it prepares a sleep. A sleep that
+     * started since then waits for the new inhibitor. */
+    if (timed && logind->inhibited) delay_usec = logind->delay_usec;
   }
   logind->sleeping = preparing != 0;
   if (preparing) {
     /* Init takes an OS hold before opening allocation. During recovery,
-     * quiesce with zero budget. The matching wake re-arms and resumes.
-     * Prepare first: it claims priority over an application RESUME before it
-     * waits for the core lock. */
-    korsak_power_prepare(0, 0, wake);
+     * quiesce with zero budget unless this call took the inhibitor. The
+     * matching wake re-arms and resumes. Prepare first: it claims priority over
+     * an application RESUME before it waits for the core lock. */
+    korsak_power_prepare(delay_usec, start_mono, wake);
     korsak_power_set_events(true);
     logind->inhibited = false;
   } else if (wake) {

@@ -80,6 +80,10 @@ static atomic_bool g_hold_sleep_state;
 static atomic_bool g_app_wiping;
 static _Thread_local bool g_sleep_state_read;
 
+/* Armed by a test. The next sleep starts after Korsak takes a new inhibitor
+ * and before it reads PreparingForSleep again. */
+static atomic_bool g_sleep_after_inhibit;
+
 static void wait_flag(atomic_bool* flag, bool value, const char* message) {
   uint64_t deadline = test_now_ns() + 2000000000ULL;
   while (atomic_load(flag) != value) {
@@ -96,6 +100,13 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     sd_bus* bus, const char* destination, const char* path,
     const char* interface, const char* member, sd_bus_error* error, char type,
     void* value) {
+  if (strcmp(member, "PreparingForSleep") == 0 &&
+      (korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) &&
+      atomic_exchange(&g_sleep_after_inhibit, false)) {
+    sd_bus* control = dbus_test_open_system();
+    TEST_ASSERT(dbus_test_set_preparing_for_sleep(control, true) >= 0);
+    sd_bus_unref(control);
+  }
   int status = __real_sd_bus_get_property_trivial(
       bus, destination, path, interface, member, error, type, value);
   if (status >= 0 && strcmp(member, "PreparingForSleep") == 0 && *(int*)value &&
@@ -332,6 +343,33 @@ static void test_overlapping_wake_retries_refusal(void) {
   TEST_ASSERT(test_is_all_zero(secret, 128));
   TEST_ASSERT(c.quiesces == 2 && c.budget == 0 && c.resumes == 0);
   TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+  os_resume();
+  TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+/* logind waits for an inhibitor it granted before the sleep started, so the
+ * retry after a refusal gets the usual budget. */
+static void test_sleep_after_new_inhibitor(void) {
+  struct callbacks c = {0};
+  void* secret = init_instance(&c);
+  os_suspend();
+  TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
+
+  atomic_store(&c.accept, true);
+  atomic_store(&g_sleep_after_inhibit, true);
+  unsigned previous = atomic_load(&g_os_resumes);
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  wait_dispatch(&g_os_resumes, previous);
+  TEST_ASSERT(!atomic_load(&g_sleep_after_inhibit));
+  TEST_ASSERT(c.quiesces == 2 && c.resumes == 0);
+  TEST_ASSERT_MSG(c.budget > 1000 && c.budget <= LOGIND_DELAY_MS - 50,
+                  "budget %u ms", c.budget);
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+
   TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
   TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
@@ -686,6 +724,7 @@ int main(void) {
   test_run("overlapping_wake", test_overlapping_wake);
   test_run("overlapping_wake_retries_refusal",
            test_overlapping_wake_retries_refusal);
+  test_run("sleep_after_new_inhibitor", test_sleep_after_new_inhibitor);
   test_run("late_wake_zero_budget", test_late_wake_zero_budget);
   test_run("shared_app_first", test_shared_app_first);
   test_run("shared_os_first", test_shared_os_first);

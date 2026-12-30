@@ -122,9 +122,10 @@ typedef enum korsak_sanitize_result {
  * returning false. Korsak then leaves memory untouched and records
  * KORSAK_SANITIZE_FAILED. An application refusal may have no matching resume.
  * After an OS refusal, a Linux wake can overlap the next sleep. If managed
- * allocations are still unwiped, Korsak then calls on_quiesce again with
- * timeout_ms 0 and without on_resume between the calls. The result of that
- * retry is KORSAK_SANITIZE_UNKNOWN, also if the application refuses again.
+ * allocations are still unwiped, Korsak then calls on_quiesce again without
+ * on_resume between the calls. timeout_ms is 0 unless Korsak already took a new
+ * delay inhibitor before that sleep. The result of that retry is
+ * KORSAK_SANITIZE_UNKNOWN, also if the application refuses again.
  * On Windows, another suspend event can follow an OS refusal without a resume
  * event. Korsak then also calls on_quiesce again if allocations are unwiped,
  * with the usual timeout_ms and result.
@@ -136,8 +137,8 @@ typedef enum korsak_sanitize_result {
  * prepare overlaps the wake.
  * Without an accepted quiesce, memory can still hold the secrets and workers
  * can still be using them. Synchronize with the workers before changing it.
- * quiesce, reconstruct secrets in the zeroed buffers only when safe. Backend
  * Managed memory may be accessed again at the same addresses. After an accepted
+ * quiesce, reconstruct secrets in the zeroed buffers only when safe. Backend
  * loss can trigger on_resume before sleep. In that case, independently verify
  * that it is safe to restore secrets. For any result other than
  * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
@@ -171,8 +172,8 @@ typedef struct korsak_config {
 /* Start the instance and its power monitor. Thread-safe.
  * Each loaded copy of Korsak has one instance and its own application hold.
  * Use the same copy for all related calls.
- * KORSAK_OK can start inside a sleep transition. Allocation then returns
  * Callbacks can run before init returns.
+ * KORSAK_OK can start inside a sleep transition. Allocation then returns
  * KORSAK_ERR_SUSPENDING, last_sanitize is UNKNOWN and on_resume can run
  * without a preceding on_quiesce. last_sanitize stays UNKNOWN after that
  * on_resume. Wait for resume before loading secrets (see korsak_alloc).
@@ -184,8 +185,10 @@ typedef struct korsak_config {
  * Failed startup leaves the instance off. Retry after fixing the cause.
  * Concurrent or repeated init returns KORSAK_ERR_STATE without changing
  * the existing instance. Reinitialize after
- * shutdown. Init can succeed without monitoring unless required_caps demands
- * it. On Windows, setting up monitoring loads PowrProf.dll from System32 and
+ * shutdown. Init can succeed with any capability missing unless required_caps
+ * demands it. Without KORSAK_CAP_LOCK, or KORSAK_CAP_NODUMP on Linux, later
+ * allocations fail.
+ * On Windows, setting up monitoring loads PowrProf.dll from System32 and
  * pins the containing module until exit. Do not call init from DllMain.
  * On Linux, a child forked during an active instance or its startup or
  * teardown cannot use that instance or initialize a new one. It inherits
@@ -202,7 +205,11 @@ KORSAK_API korsak_status korsak_init(const korsak_config* config);
  * failure returns KORSAK_ERR_LOCK. The application owns the quota.
  * KORSAK_OK transfers the block to the caller. KORSAK_ERR_INVALID means
  * zero size or NULL out. KORSAK_ERR_STATE means no usable instance or an
- * instance change during allocation. Wait for resume on KORSAK_ERR_SUSPENDING.
+ * instance change during allocation. On KORSAK_ERR_SUSPENDING, wait for resume
+ * and retry. Count on_resume calls, read the count before korsak_alloc and wait
+ * until it changes. Otherwise a resume just after the failed call is missed.
+ * Use a timeout, because Windows might send no wake event after an aborted
+ * suspend.
  * KORSAK_ERR_NOMEM includes size overflow and mapping failure. Check page
  * size or OS configuration on KORSAK_ERR_BACKEND. On KORSAK_ERR_LOCK or
  * KORSAK_ERR_NODUMP, restore the required protection before retrying.
