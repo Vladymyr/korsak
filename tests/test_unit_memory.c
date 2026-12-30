@@ -617,6 +617,19 @@ static void test_concurrent_alloc_free_stress(void) {
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
+static void test_nodump_probe(void) {
+  korsak_config cfg = make_cfg();
+  cfg.required_caps = KORSAK_CAP_NODUMP;
+  action = DENY_DUMP;
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
+  TEST_ASSERT(action == NORMAL);
+  cfg.required_caps = 0;
+  action = DENY_DUMP;
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT(!(korsak_capabilities() & KORSAK_CAP_NODUMP));
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
 static void test_mapping_rollback(void) {
   korsak_config cfg = make_cfg();
   const korsak_status errors[] = {KORSAK_OK, KORSAK_ERR_NODUMP,
@@ -640,6 +653,7 @@ int main(void) {
   test_run("free_invalid_and_double", test_free_invalid_and_double);
   test_run("smaps_locked_and_nodump", test_smaps_locked_and_nodump);
   test_run("fork_child_returns_err_state", test_fork_child_returns_err_state);
+  test_run("nodump_probe", test_nodump_probe);
   test_run("mapping_rollback", test_mapping_rollback);
   test_run("fork_after_shutdown", test_fork_after_shutdown);
   test_run("concurrent_alloc_free_stress", test_concurrent_alloc_free_stress);
