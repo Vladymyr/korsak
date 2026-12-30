@@ -100,5 +100,6 @@ if(TARGET korsak_shared)
     add_test(NAME test_shared_exports COMMAND "${CMAKE_NM}" -D --defined-only
         $<TARGET_FILE:korsak_shared>)
     set_tests_properties(test_shared_exports PROPERTIES
-        LABELS unit PASS_REGULAR_EXPRESSION " T korsak_${korsak_api}\n")
+        LABELS unit PASS_REGULAR_EXPRESSION " T korsak_${korsak_api}\n"
+        FAIL_REGULAR_EXPRESSION " korsak_[^\n]*\n[^\n]* korsak_alloc\n|korsak_strerror\n[^\n]* korsak_")
 endif()
