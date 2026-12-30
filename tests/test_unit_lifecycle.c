@@ -11,6 +11,15 @@
 #include <stdatomic.h>
 #include <unistd.h>
 
+/* TSan adds a thread of its own. */
+#if defined(__SANITIZE_THREAD__)
+#define KORSAK_TEST_UNDER_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define KORSAK_TEST_UNDER_TSAN 1
+#endif
+#endif
+
 static bool dummy_quiesce(void* user, uint32_t timeout_ms) {
   (void)user;
   (void)timeout_ms;
@@ -483,7 +492,7 @@ static void test_event_thread_signals(void) {
   TEST_ASSERT(sigtimedwait(&term, NULL, &timeout) == SIGTERM);
   TEST_ASSERT(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
 
-#ifndef __SANITIZE_THREAD__ /* TSan adds a thread of its own. */
+#ifndef KORSAK_TEST_UNDER_TSAN
   uint64_t mask = other_thread_mask();
   TEST_ASSERT(mask & (1ull << (SIGTERM - 1)));
   TEST_ASSERT(!(mask & (1ull << (SIGSEGV - 1))));
@@ -497,6 +506,9 @@ int main(void) {
   test_run("strerror_all", test_strerror_all);
   test_run("uninitialized_state", test_uninitialized_state);
   test_run("invalid_config", test_invalid_config);
+  /* Run before any test that starts a thread. A joined thread can stay in
+   * /proc/self/task for a moment. */
+  test_run("event_thread_signals", test_event_thread_signals);
   test_run("required_caps_without_bus", test_required_caps_without_bus);
   test_run("double_init_and_reinit", test_double_init_and_reinit);
   test_run("shutdown_releases_remaining_allocs",
@@ -505,6 +517,5 @@ int main(void) {
   test_run("application_notify", test_application_notify);
   test_run("application_notify_concurrent", test_application_notify_concurrent);
   test_run("result_reset_after_shutdown", test_result_reset_after_shutdown);
-  test_run("event_thread_signals", test_event_thread_signals);
   return 0;
 }
