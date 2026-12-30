@@ -92,7 +92,9 @@ target and the `korsak.pc` of a shared-only install define it.
 container that blocks the system bus. Korsak then wipes before sleep only if the
 application sends the event. To make init fail instead, set `required_caps` to
 `KORSAK_CAP_POWER_EVENTS`. On Linux, add `KORSAK_CAP_SUSPEND_DELAY` to require
-the suspend delay too. Init checks these bits only once, so check
+the suspend delay too. Init also succeeds when the OS denies memory locking, but
+each allocation then fails. Add `KORSAK_CAP_LOCK`, and `KORSAK_CAP_NODUMP` on
+Linux, to detect that at init. Init checks these bits only once, so check
 `korsak_capabilities()` again before you restore secrets.
 
 ## Wipe a key on session lock

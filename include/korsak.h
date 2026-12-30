@@ -134,10 +134,10 @@ typedef enum korsak_sanitize_result {
  * KORSAK_SANITIZE_UNKNOWN even if an application hold delays the callback.
  * An unmatched OS wake also gives UNKNOWN when no hold exists or the next
  * prepare overlaps the wake.
- * Managed memory may be accessed again at the same addresses. After an accepted
  * Without an accepted quiesce, memory can still hold the secrets and workers
  * can still be using them. Synchronize with the workers before changing it.
  * quiesce, reconstruct secrets in the zeroed buffers only when safe. Backend
+ * Managed memory may be accessed again at the same addresses. After an accepted
  * loss can trigger on_resume before sleep. In that case, independently verify
  * that it is safe to restore secrets. For any result other than
  * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
@@ -157,7 +157,9 @@ typedef struct korsak_config {
   korsak_quiesce_fn on_quiesce;  /* required */
   korsak_resume_fn on_resume;    /* required */
   korsak_caps_fn on_caps_change; /* optional, may be NULL */
-  void* user; /* callback context, valid until shutdown returns */
+  /* Callback context. Initialize it before init. It must stay valid until
+   * shutdown returns. */
+  void* user;
   /* Checked only at init. Missing bits give KORSAK_ERR_UNSUPPORTED.
    * Unknown bits give KORSAK_ERR_INVALID. Capabilities may change later. */
   uint32_t required_caps;
@@ -170,12 +172,14 @@ typedef struct korsak_config {
  * Each loaded copy of Korsak has one instance and its own application hold.
  * Use the same copy for all related calls.
  * KORSAK_OK can start inside a sleep transition. Allocation then returns
+ * Callbacks can run before init returns.
  * KORSAK_ERR_SUSPENDING, last_sanitize is UNKNOWN and on_resume can run
- * without a preceding on_quiesce. Wait for resume before loading secrets.
+ * without a preceding on_quiesce. last_sanitize stays UNKNOWN after that
+ * on_resume. Wait for resume before loading secrets (see korsak_alloc).
  * KORSAK_ERR_INVALID means NULL config, missing mandatory callbacks,
  * nonzero flags or unknown capability bits. Correct the configuration.
  * KORSAK_ERR_UNSUPPORTED means a required capability is missing. Do not
- * weaken requirements automatically. KORSAK_ERR_NOMEM means probe allocation
+ * weaken requirements automatically. KORSAK_ERR_NOMEM means heap allocation
  * failed. KORSAK_ERR_BACKEND means OS setup or probe cleanup failed.
  * Failed startup leaves the instance off. Retry after fixing the cause.
  * Concurrent or repeated init returns KORSAK_ERR_STATE without changing
