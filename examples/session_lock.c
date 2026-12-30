@@ -70,9 +70,16 @@ static bool quiesce(void* user, uint32_t budget_ms) {
 
 static void resume(void* user, korsak_sanitize_result result) {
   (void)user;
-  (void)result;
-  /* The key is now zero, so workers must stay out. An application rebuilds the
-   * key after reauthentication, then sets key_ready under the lock. */
+  if (result != KORSAK_SANITIZE_OK) {
+    /* After a refused quiesce or an unexpected wake, the key can be intact,
+     * exposed and in use. Stop the workers. An application also replaces the
+     * exposed key. */
+    lock();
+    key_ready = false;
+    unlock();
+  }
+  /* Workers stay out until the application rebuilds the key after
+   * reauthentication and sets key_ready under the lock. */
 }
 
 int main(void) {
