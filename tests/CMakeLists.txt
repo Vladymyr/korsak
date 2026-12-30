@@ -94,4 +94,11 @@ if(TARGET korsak_shared)
     set_tests_properties(test_shared_binding PROPERTIES
         LABELS "unit"
         PASS_REGULAR_EXPRESSION "FLAGS_1[^\n]*NOW[^\n]*NODELETE|FLAGS_1[^\n]*NODELETE[^\n]*NOW")
+    # nm sorts by name, so an internal korsak_ symbol breaks the sequence.
+    set(korsak_api alloc capabilities free init last_sanitize notify shutdown strerror)
+    string(REPLACE ";" "\n[^\n]* T korsak_" korsak_api "${korsak_api}")
+    add_test(NAME test_shared_exports COMMAND "${CMAKE_NM}" -D --defined-only
+        $<TARGET_FILE:korsak_shared>)
+    set_tests_properties(test_shared_exports PROPERTIES
+        LABELS unit PASS_REGULAR_EXPRESSION " T korsak_${korsak_api}\n")
 endif()

@@ -112,7 +112,7 @@ check_valgrind_unit() {
     ctest --test-dir "$dir" -L unit --show-only=json-v1 >"$manifest" || return
     mapfile -t bins < <(python3 -c 'import json, sys
 for test in json.load(sys.stdin)["tests"]:
-    if test["name"] not in ("test_shared_binding", "test_static_visibility"):
+    if test["name"] not in ("test_shared_binding", "test_shared_exports", "test_static_visibility"):
         print(test["command"][0])' <"$manifest")
     (( ${#bins[@]} )) || return 1
     local bin
