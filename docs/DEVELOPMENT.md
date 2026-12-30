@@ -79,9 +79,9 @@ constants and `snake_case` internals) so the public API stays stable.
 | `KORSAK_SANITIZER` | Linux only. Empty by default. Set to `address` for ASan plus UBSan or `thread` for TSan. |
 
 With `add_subdirectory`, tests, examples and installation default to off.
-The targets are `korsak_static`, `korsak_shared` and `korsak::korsak`, which
-selects the static library when available and the shared one otherwise. For an
-installed library, see [Use](../README.md#use).
+The target names match an [installed package](../README.md#use):
+`korsak::korsak_static`, `korsak::korsak_shared` and `korsak::korsak`, which
+selects the static library when available and the shared one otherwise.
 
 ## Linux verification
 

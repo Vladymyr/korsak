@@ -42,10 +42,11 @@ endfunction()
 
 # Unit tests (no system bus)
 if(TARGET korsak_shared)
-    korsak_add_unit_test(test_unit_shared test_unit_lifecycle.c korsak_shared)
+    # Link the installed target names to check that they exist here too.
+    korsak_add_unit_test(test_unit_shared test_unit_lifecycle.c korsak::korsak_shared)
 endif()
 if(TARGET korsak_static)
-    korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak_static)
+    korsak_add_unit_test(test_unit_lifecycle test_unit_lifecycle.c korsak::korsak_static)
     # A host exporting its own symbols must keep its static Korsak copy private.
     target_link_options(test_unit_lifecycle PRIVATE -rdynamic)
     add_test(NAME test_static_visibility COMMAND "${CMAKE_NM}" -D --defined-only
