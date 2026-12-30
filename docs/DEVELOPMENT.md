@@ -98,6 +98,9 @@ It also runs the Python unit tests of the VM harness under `vm/`.
 It recreates its build directories under `build-check/`. Override the parent
 directory with `KORSAK_CHECK_BUILD_DIR`.
 
+[CI](../.github/workflows/ci.yml) runs this script, the Windows cross-build
+under Wine and a native MSVC build.
+
 ## Windows cross-build
 
 On Linux, use the x86-64 MinGW toolchain. With Wine installed at configure time,
