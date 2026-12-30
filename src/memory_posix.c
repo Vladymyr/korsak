@@ -1,5 +1,6 @@
 #include "internal.h"
 
+#include <errno.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,7 +22,8 @@ static korsak_status map_pages(size_t size, struct korsak_block* block) {
   void* base = mmap(NULL, length, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (base == MAP_FAILED) {
-    return KORSAK_ERR_NOMEM;
+    /* After mlockall(MCL_FUTURE), mmap itself enforces RLIMIT_MEMLOCK. */
+    return errno == EAGAIN ? KORSAK_ERR_LOCK : KORSAK_ERR_NOMEM;
   }
   block->base = base;
   block->map_len = length;

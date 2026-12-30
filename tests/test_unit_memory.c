@@ -331,6 +331,18 @@ static void test_rlimit_memlock_exhaustion(void) {
       _exit(13);
     }
 
+    /* Under MCL_FUTURE, mmap reports the same limit before mlock can. */
+    void* p = (void*)(uintptr_t)0xbeefu;
+    if (mlockall(MCL_FUTURE) != 0) {
+      _exit(15);
+    }
+    korsak_status st = korsak_alloc(pagesize * 16u, &p);
+    if (munlockall() != 0 || st != KORSAK_ERR_LOCK || p != NULL) {
+      fprintf(stderr, "child: MCL_FUTURE gave %d (%s), p=%p\n", (int)st,
+              korsak_strerror(st), p);
+      _exit(16);
+    }
+
     if (korsak_shutdown() != KORSAK_OK) {
       _exit(14);
     }
