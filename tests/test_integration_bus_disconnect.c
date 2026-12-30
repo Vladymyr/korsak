@@ -9,6 +9,8 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static bool stale_owner;
 static bool checking_reconnect;
@@ -43,6 +45,10 @@ static atomic_int inhibit_calls;
 static atomic_int inhibit_failures;
 static atomic_bool fail_lookup;
 static _Atomic uint64_t failed_at;
+static atomic_bool fork_in_inhibit;
+static atomic_bool fork_now;
+static atomic_bool fork_returned;
+static _Thread_local bool inhibit_called;
 
 __attribute__((used)) int __wrap_sd_bus_call_method(
     sd_bus* bus, const char* destination, const char* path,
@@ -59,6 +65,7 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
     sd_bus_unref(control);
   }
   if (!strcmp(member, "Inhibit")) {
+    inhibit_called = true;
     atomic_fetch_add(&inhibit_calls, 1);
     if (atomic_load(&inhibit_failures) > 0) {
       atomic_fetch_sub(&inhibit_failures, 1);
@@ -76,6 +83,13 @@ __attribute__((used)) int __wrap_sd_bus_call_method(
   int rc = sd_bus_call_methodv(bus, destination, path, interface, member, error,
                                reply, types, args);
   va_end(args);
+  if (!strcmp(member, "Inhibit") && atomic_exchange(&fork_in_inhibit, false)) {
+    /* The reply holds an inhibitor fd that a child must not inherit. */
+    atomic_store(&fork_now, true);
+    test_sleep_ms(100u);
+    TEST_ASSERT_MSG(!atomic_load(&fork_returned),
+                    "fork returned while the Inhibit reply was open");
+  }
   return rc;
 }
 
@@ -228,6 +242,8 @@ static void test_bus_disconnect_mid_cycle(void) {
   TEST_ASSERT(pthread_mutex_destroy(&s.mu) == 0);
 }
 
+static atomic_bool lose_owner;
+
 int __real_sd_bus_get_property_trivial(sd_bus*, const char*, const char*,
                                        const char*, const char*, sd_bus_error*,
                                        char, void*);
@@ -242,8 +258,23 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     korsak_power_report();
     checking_reconnect = false;
   }
-  return __real_sd_bus_get_property_trivial(bus, destination, path, interface,
-                                            member, error, type, value);
+  int rc = __real_sd_bus_get_property_trivial(bus, destination, path, interface,
+                                              member, error, type, value);
+  if (inhibit_called && !strcmp(member, "PreparingForSleep") &&
+      atomic_exchange(&lose_owner, false)) {
+    /* logind exits after this reply. The signal reaches Korsak's queue during
+     * another call. */
+    const char* mock = getenv("KORSAK_TEST_MOCK_PID");
+    TEST_ASSERT(mock && atoi(mock) > 1 && kill(atoi(mock), SIGTERM) == 0);
+    sd_bus* control = dbus_test_open_system();
+    TEST_ASSERT(dbus_test_wait_name_owner(control, "org.freedesktop.login1",
+                                          false, 5000));
+    sd_bus_unref(control);
+    TEST_ASSERT(sd_bus_call_method(
+                    bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus", "GetId", NULL, NULL, NULL) >= 0);
+  }
+  return rc;
 }
 
 static void test_vanished_owner(void) {
@@ -295,8 +326,56 @@ static void test_inhibitor_retry(void) {
   TEST_ASSERT(pthread_mutex_destroy(&s.mu) == 0);
 }
 
+static void* fork_worker(void* arg) {
+  (void)arg;
+  while (!atomic_load(&fork_now)) test_sleep_ms(1u);
+  pid_t child = fork();
+  TEST_ASSERT(child >= 0);
+  if (child == 0) _exit(0);
+  atomic_store(&fork_returned, true);
+  int status;
+  TEST_ASSERT(waitpid(child, &status, 0) == child && status == 0);
+  return NULL;
+}
+
+static void test_fork_waits_for_inhibit(void) {
+  korsak_config cfg = {.on_quiesce = on_quiesce,
+                       .on_resume = on_resume,
+                       .required_caps = KORSAK_CAP_SUSPEND_DELAY};
+  pthread_t forker;
+  TEST_ASSERT(pthread_create(&forker, NULL, fork_worker, NULL) == 0);
+  atomic_store(&fork_in_inhibit, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  TEST_ASSERT(!atomic_load(&fork_in_inhibit));
+  TEST_ASSERT(pthread_join(forker, NULL) == 0);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+/* An owner change queued behind the last startup reply invalidates both the
+ * sleep state and the inhibitor. */
+static void test_owner_lost_during_startup(void) {
+  korsak_config cfg = {.on_quiesce = on_quiesce,
+                       .on_resume = on_resume,
+                       .required_caps = KORSAK_CAP_POWER_EVENTS};
+  atomic_store(&lose_owner, true);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_ERR_UNSUPPORTED);
+  TEST_ASSERT(!atomic_load(&lose_owner));
+
+  const char* harness = getenv("KORSAK_TEST_HARNESS_PID");
+  TEST_ASSERT(harness && atoi(harness) > 1 &&
+              kill(atoi(harness), SIGUSR1) == 0);
+  sd_bus* bus = dbus_test_open_system();
+  TEST_ASSERT(
+      dbus_test_wait_name_owner(bus, "org.freedesktop.login1", true, 5000));
+  /* The replacement starts with a sleep in progress. */
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, false) >= 0);
+  sd_bus_unref(bus);
+}
+
 int main(void) {
   test_run("vanished_owner", test_vanished_owner);
+  test_run("fork_waits_for_inhibit", test_fork_waits_for_inhibit);
+  test_run("owner_lost_during_startup", test_owner_lost_during_startup);
   test_run("inhibitor_retry", test_inhibitor_retry);
   test_run("bus_disconnect_mid_cycle", test_bus_disconnect_mid_cycle);
   return 0;
