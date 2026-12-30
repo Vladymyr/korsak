@@ -98,11 +98,11 @@ the post-wake user-presence event never triggered a second resume, and each
 probe shut down with status 0. Windows waited for the 5 s callback before
 hibernating.
 
-Not run: S4 refusal (H3), a 5 s callback before S3 (H5), repeated S3 cycles and
-the pre-resume hibernation image check (H8), which needs a live USB. H2 (lid or
-power button), H6 (Modern Standby) and H7 (hybrid sleep) do not apply: the
-desktop has no lid, its power button shuts down, and `powercfg /a` offers
-neither state.
+Not run: S4 without a slow callback (H3), S4 refusal, a 5 s callback before S3
+(H5), repeated S3 cycles and the pre-resume hibernation image check (H8), which
+needs a live USB. H2 (lid or power button), H6 (Modern Standby) and H7 (hybrid
+sleep) do not apply: the desktop has no lid, its power button shuts down, and
+`powercfg /a` offers neither state.
 
 ## Run the guest tests
 
