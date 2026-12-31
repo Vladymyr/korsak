@@ -877,6 +877,34 @@ static void test_100_repeated_cycles(void) {
   cb_state_destroy(&st);
 }
 
+/* Stray output in a daemon that closed its standard descriptors must not reach
+ * the shutdown eventfd or the inhibitor. */
+static void test_leaves_standard_descriptors_free(void) {
+  int saved[3];
+  bool taken = false;
+  fflush(stdout);
+  for (int fd = 0; fd < 3; ++fd) {
+    saved[fd] = fcntl(fd, F_DUPFD_CLOEXEC, 100);
+    TEST_ASSERT(saved[fd] >= 0 && close(fd) == 0);
+  }
+  struct cb_state s;
+  cb_state_init(&s);
+  korsak_config cfg = {
+      .on_quiesce = test_on_quiesce,
+      .on_resume = test_on_resume,
+      .user = &s,
+      .required_caps = KORSAK_CAP_POWER_EVENTS | KORSAK_CAP_SUSPEND_DELAY};
+  korsak_status status = korsak_init(&cfg);
+  for (int fd = 0; fd < 3; ++fd) {
+    taken |= fcntl(fd, F_GETFD) >= 0;
+    TEST_ASSERT(dup2(saved[fd], fd) == fd && close(saved[fd]) == 0);
+  }
+  TEST_ASSERT_STATUS(status, KORSAK_OK);
+  TEST_ASSERT_MSG(!taken, "Korsak uses a standard descriptor");
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  cb_state_destroy(&s);
+}
+
 static void test_stalled_broker(void) {
   struct sockaddr_un addr = {.sun_family = AF_UNIX};
   int len = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "korsak-%ld",
@@ -948,6 +976,8 @@ int main(void) {
   test_run("spoofed_signal_ignored", test_spoofed_signal_ignored);
   test_run("shutdown_during_quiesce", test_shutdown_during_quiesce);
   test_run("100_repeated_cycles", test_100_repeated_cycles);
+  test_run("leaves_standard_descriptors_free",
+           test_leaves_standard_descriptors_free);
   test_run("stalled_broker", test_stalled_broker);
 
   sd_bus_unref(g_bus);

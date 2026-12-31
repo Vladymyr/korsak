@@ -17,6 +17,10 @@
 #define DBUS_NAME "org.freedesktop.DBus"
 #define DBUS_PATH "/org/freedesktop/DBus"
 
+/* If the application closed its standard descriptors, stray output must not
+ * reach the inhibitor or the eventfd, where any write means shutdown. */
+enum { MIN_FD = 3 };
+
 enum power_event { NO_EVENT, PREPARE, RESUME, OWNER_CHANGED };
 
 struct logind {
@@ -112,7 +116,7 @@ static void acquire_inhibitor(struct logind* logind) {
       logind->bus, logind->owner, LOGIN_PATH, LOGIN_MANAGER, "Inhibit", NULL,
       &reply, "ssss", "sleep", "korsak", "Zeroizing sensitive memory", "delay");
   if (rc >= 0 && sd_bus_message_read(reply, "h", &borrowed) > 0) {
-    fd = fcntl(borrowed, F_DUPFD_CLOEXEC, 0);
+    fd = fcntl(borrowed, F_DUPFD_CLOEXEC, MIN_FD);
   }
   sd_bus_message_unref(reply);
   korsak_power_set_inhibitor(fd);
@@ -467,6 +471,11 @@ static int start_thread(void) {
 
 bool korsak_power_start(void) {
   g_wakeup_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (g_wakeup_fd >= 0 && g_wakeup_fd < MIN_FD) {
+    int fd = g_wakeup_fd;
+    g_wakeup_fd = fcntl(fd, F_DUPFD_CLOEXEC, MIN_FD);
+    close(fd);
+  }
   if (g_wakeup_fd < 0) {
     return false;
   }
