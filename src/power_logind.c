@@ -31,8 +31,8 @@ struct logind {
   uint64_t delay_usec;
   bool inhibited;
   bool sleeping;      /* From sleep preparation until the matching wake. */
-  uint64_t retry_at;  /* Next inhibitor attempt, 0 if none is scheduled. */
-  unsigned retry_sec; /* Last inhibitor backoff, 0 if none is missing. */
+  uint64_t retry_at;  /* Next check with logind, 0 if none is scheduled. */
+  unsigned retry_sec; /* Last backoff between checks, 0 if none is needed. */
   unsigned matches;
   enum power_event pending;
 };
@@ -272,6 +272,8 @@ static void stop_monitor(struct logind* logind) {
 static void dispatch_event(struct logind* logind) {
   enum power_event event = logind->pending;
   logind->pending = NO_EVENT;
+  logind->retry_at = 0;
+  logind->retry_sec = 0;
   if ((event == RESUME || event == OWNER_CHANGED) && korsak_power_stopping()) {
     return;
   }
@@ -359,12 +361,13 @@ static unsigned next_backoff(unsigned sec) {
   return sec < 30 ? sec * 2 : 60;
 }
 
-/* A failed Inhibit on a live bus would otherwise leave the next sleep without
- * a delay. While one is missing, set limit to the next attempt. Return true
- * when it is due. */
-static bool inhibitor_due(struct logind* logind, uint64_t* limit) {
+/* Without an inhibitor, either Inhibit failed or a sleep is pending. Another
+ * attempt gives the next sleep a delay, and sleep_cancelled() finds a sleep
+ * that ends without a signal. Set limit to the next check. Return true when it
+ * is due. */
+static bool check_due(struct logind* logind, uint64_t* limit) {
   *limit = UINT64_MAX;
-  if (!logind->owner[0] || logind->inhibited || logind->sleeping) {
+  if (!logind->owner[0] || logind->inhibited) {
     logind->retry_at = 0;
     logind->retry_sec = 0;
     return false;
@@ -383,6 +386,30 @@ static bool inhibitor_due(struct logind* logind, uint64_t* limit) {
   }
   logind->retry_at = 0;
   return true;
+}
+
+/* systemd 257 and later can cancel a pending sleep without a wake signal. When
+ * a sleep ends normally, logind sends the signal before it clears the property,
+ * so the signal is in the queue once the reply arrives. */
+static bool sleep_cancelled(struct logind* logind) {
+  int preparing;
+  uint64_t queued;
+  return read_sleep_state(logind, &preparing) && !preparing &&
+         sd_bus_get_n_queued_read(logind->bus, &queued) >= 0 && queued == 0;
+}
+
+static void check_sleep(struct logind* logind) {
+  if (!sleep_cancelled(logind)) return;
+  korsak_power_set_updating(true);
+  if (monitor_owner(logind, true)) {
+    logind->retry_sec = 0;
+  } else {
+    /* The queue can now hold the signal of a new sleep. Keep the hold and check
+     * again. If the bus is gone, the next sd_bus_process() ends the hold. */
+    logind->inhibited = false;
+  }
+  korsak_power_set_updating(false);
+  korsak_power_report();
 }
 
 static void* power_main(void* arg) {
@@ -423,7 +450,11 @@ static void* power_main(void* arg) {
       }
       if (rc == 0) {
         uint64_t limit;
-        if (inhibitor_due(&logind, &limit)) {
+        if (check_due(&logind, &limit)) {
+          if (logind.sleeping) {
+            check_sleep(&logind);
+            continue;
+          }
           korsak_power_set_updating(true);
           if (!monitor_owner(&logind, false)) {
             stop_monitor(&logind);

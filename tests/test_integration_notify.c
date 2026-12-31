@@ -84,6 +84,16 @@ static _Thread_local bool g_sleep_state_read;
  * and before it reads PreparingForSleep again. */
 static atomic_bool g_sleep_after_inhibit;
 
+/* Armed by a test. The next read of PreparingForSleep fails, the wake signal
+ * arrives just before its reply, or a new sleep starts just after a reply of
+ * false and the read after that fails. */
+static atomic_bool g_fail_sleep_state;
+static atomic_bool g_wake_in_read;
+static atomic_bool g_sleep_after_read;
+
+/* Armed by a test. The read after Korsak takes a new inhibitor fails. */
+static atomic_bool g_fail_after_inhibit;
+
 static void wait_flag(atomic_bool* flag, bool value, const char* message) {
   uint64_t deadline = test_now_ns() + 2000000000ULL;
   while (atomic_load(flag) != value) {
@@ -107,8 +117,27 @@ __attribute__((used)) int __wrap_sd_bus_get_property_trivial(
     TEST_ASSERT(dbus_test_set_preparing_for_sleep(control, true) >= 0);
     sd_bus_unref(control);
   }
+  if (strcmp(member, "PreparingForSleep") == 0) {
+    if (atomic_exchange(&g_fail_sleep_state, false)) return -ETIMEDOUT;
+    if ((korsak_capabilities() & KORSAK_CAP_SUSPEND_DELAY) &&
+        atomic_exchange(&g_fail_after_inhibit, false)) {
+      return -ETIMEDOUT;
+    }
+    if (atomic_exchange(&g_wake_in_read, false)) {
+      sd_bus* control = dbus_test_open_system();
+      TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, false) == 0);
+      sd_bus_unref(control);
+    }
+  }
   int status = __real_sd_bus_get_property_trivial(
       bus, destination, path, interface, member, error, type, value);
+  if (status >= 0 && strcmp(member, "PreparingForSleep") == 0 &&
+      !*(int*)value && atomic_exchange(&g_sleep_after_read, false)) {
+    sd_bus* control = dbus_test_open_system();
+    TEST_ASSERT(dbus_test_emit_prepare_for_sleep(control, true) == 0);
+    sd_bus_unref(control);
+    atomic_store(&g_fail_sleep_state, true);
+  }
   if (status >= 0 && strcmp(member, "PreparingForSleep") == 0 && *(int*)value &&
       atomic_exchange(&g_hold_sleep_state, false)) {
     wait_flag(&g_app_wiping, true, "application did not wipe");
@@ -371,6 +400,108 @@ static void test_sleep_after_new_inhibitor(void) {
   os_resume();
   TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
   TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+static void expect_closed(void) {
+  void* denied;
+  TEST_ASSERT_STATUS(korsak_alloc(16, &denied), KORSAK_ERR_SUSPENDING);
+}
+
+static void wait_reopened(void) {
+  uint64_t deadline = test_now_ns() + 5000000000ULL;
+  void* block;
+  while (korsak_alloc(16, &block) != KORSAK_OK) {
+    TEST_ASSERT_MSG(test_now_ns() < deadline, "access stayed closed");
+    test_sleep_ms(5);
+  }
+  TEST_ASSERT_STATUS(korsak_free(block), KORSAK_OK);
+  /* This event waits until on_resume returns. */
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_RESUME, 0), KORSAK_ERR_STATE);
+  TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, true, EXPECTED_RELEASE_MS));
+}
+
+/* systemd 257 and later clear PreparingForSleep without a wake signal when they
+ * cancel a pending sleep. */
+static void cancel_sleep(void) {
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
+}
+
+static void test_cancelled_sleep_reopens(void) {
+  struct callbacks c = {0};
+  void* secret = init_instance(&c);
+  os_suspend();
+  test_sleep_ms(1500); /* A pending sleep must keep the hold. */
+  expect_closed();
+  TEST_ASSERT(c.quiesces == 1);
+  cancel_sleep();
+  wait_reopened();
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 1);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_FAILED);
+
+  atomic_store(&c.accept, true);
+  os_suspend();
+  TEST_ASSERT(c.quiesces == 2 && c.budget > 1000);
+  TEST_ASSERT(test_is_all_zero(secret, 128));
+  /* A failed read says nothing about the sleep. */
+  atomic_store(&g_fail_sleep_state, true);
+  cancel_sleep();
+  while (atomic_load(&g_fail_sleep_state)) test_sleep_ms(5);
+  test_sleep_ms(100);
+  expect_closed();
+  wait_reopened();
+  TEST_ASSERT(c.quiesces == 2 && c.resumes == 2);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_OK);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+static void test_sleep_cancelled_after_init(void) {
+  struct callbacks c = {.accept = true};
+  korsak_config config = {
+      .on_quiesce = on_quiesce, .on_resume = on_resume, .user = &c};
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
+  TEST_ASSERT_STATUS(korsak_init(&config), KORSAK_OK);
+  expect_closed();
+  atomic_store(&g_fail_after_inhibit, true);
+  cancel_sleep();
+  while (atomic_load(&g_fail_after_inhibit)) test_sleep_ms(5);
+  test_sleep_ms(100);
+  expect_closed();
+  wait_reopened(); /* The failed check is repeated. */
+  TEST_ASSERT(c.quiesces == 0 && c.resumes == 1);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+/* A failed check must not end the hold when the next sleep has begun. */
+static void test_new_sleep_after_cancelled_one(void) {
+  struct callbacks c = {.accept = true};
+  (void)init_instance(&c);
+  os_suspend();
+  unsigned previous = atomic_load(&g_os_prepared);
+  atomic_store(&g_sleep_after_read, true);
+  cancel_sleep();
+  wait_dispatch(&g_os_prepared, previous);
+  TEST_ASSERT(!atomic_load(&g_fail_sleep_state));
+  expect_closed();
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 0);
+  os_resume();
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 1);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_OK);
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+}
+
+/* A wake signal that precedes the reply must not count as a second wake. */
+static void test_wake_during_sleep_state_read(void) {
+  struct callbacks c = {.accept = true};
+  (void)init_instance(&c);
+  os_suspend();
+  unsigned previous = atomic_load(&g_os_resumes);
+  atomic_store(&g_wake_in_read, true);
+  wait_dispatch(&g_os_resumes, previous);
+  TEST_ASSERT(!atomic_load(&g_wake_in_read));
+  TEST_ASSERT(c.quiesces == 1 && c.resumes == 1);
+  TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_OK);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
 
@@ -720,6 +851,10 @@ int main(void) {
   test_run("overlapping_wake_retries_refusal",
            test_overlapping_wake_retries_refusal);
   test_run("sleep_after_new_inhibitor", test_sleep_after_new_inhibitor);
+  test_run("cancelled_sleep_reopens", test_cancelled_sleep_reopens);
+  test_run("sleep_cancelled_after_init", test_sleep_cancelled_after_init);
+  test_run("new_sleep_after_cancelled_one", test_new_sleep_after_cancelled_one);
+  test_run("wake_during_sleep_state_read", test_wake_during_sleep_state_read);
   test_run("late_wake_zero_budget", test_late_wake_zero_budget);
   test_run("shared_app_first", test_shared_app_first);
   test_run("shared_os_first", test_shared_os_first);

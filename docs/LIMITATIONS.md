@@ -148,8 +148,8 @@ across multiple machines remain open.
 
 ## Outside the project's scope
 
-Korsak excludes kernel drivers, a general-purpose allocator, polling, in-memory
-encryption, anti-debugging and automatic secret reconstruction. It leaves
-process-wide hardening (such as Linux `PR_SET_DUMPABLE` and `RLIMIT_CORE=0`, or
+Korsak excludes kernel drivers, a general-purpose allocator, polling while no
+sleep is pending, in-memory encryption, anti-debugging and automatic secret
+reconstruction. It leaves process-wide hardening (such as Linux `PR_SET_DUMPABLE` and `RLIMIT_CORE=0`, or
 Windows crash-dump and process-ACL policies) to the application. Its power
 backends neither block indefinitely nor veto sleep.

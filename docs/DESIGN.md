@@ -42,7 +42,7 @@ For exposure through other mappings, dumps or physical access, see the
 | D15 | On Linux 4.14+, request `MADV_WIPEONFORK` so a fork child sees zero-filled pages when supported. For mappings without this protection, the child handler discards pages with `MADV_DONTNEED` then tries a fixed anonymous remap before falling back to volatile stores. |
 | D16 | Keep raw pointers and callbacks. Borrowed handles would add an atomic operation per access and roughly triple the API. C callers could still keep a pointer beyond its borrow. Add explicit acquire and release operations only if integrations show a concrete gain in correctness, integration or usability. Do not offer both models without a clear reason. |
 | D17 | Track one application hold separately from the OS hold. A suspend request reuses a completed wipe while access is closed, or requests quiescence again if the OS attempt was refused. An application refusal adds no hold. On Linux, a wake can overlap the next sleep preparation. If managed allocations are still unwiped after an OS refusal, request quiescence again and report `UNKNOWN`. Its budget is zero unless Korsak took a new inhibitor before that sleep started. Logind refuses an inhibitor while it prepares a sleep, so it waits for one that it granted. Otherwise the secrets would stay in memory for that sleep. For the same reason, request quiescence again when a suspend event follows a refusal without a resume event, with the normal result. The budget is normal on Windows and zero on Linux, which holds no inhibitor then. A duplicate event looks the same, but one extra request is safer than unwiped secrets. An OS prepare that waits for a running callback or wipe goes before application events. Otherwise an application `RESUME` could rebuild secrets just before sleep. This supports session locks and host power hooks while allowing the OS to rearm on wake. |
-| D18 | On Linux, retry a missing or lost system bus after 1 s, doubling to 60 s and resetting on reconnect. Retry a failed inhibitor call on a live bus on the same schedule while awake. Report capability changes through the optional `on_caps_change` callback only when no hold is active. This restores monitoring without polling, bounds wakeups while the bus or inhibitor is unavailable and skips the routine `KORSAK_CAP_SUSPEND_DELAY` drop during each sleep. |
+| D18 | On Linux, retry a missing or lost system bus after 1 s, doubling to 60 s and resetting on reconnect. Retry a failed inhibitor call on a live bus on the same schedule while awake. During an OS hold, use the schedule to detect a sleep that ended without a wake signal. Report capability changes through the optional `on_caps_change` callback only when no hold is active. This avoids polling while monitoring works and no sleep is pending, bounds the wakeups otherwise and skips the routine `KORSAK_CAP_SUSPEND_DELAY` drop during each sleep. |
 
 ## Event lifecycle
 
@@ -96,6 +96,17 @@ capabilities, and loss during a transition ends the OS hold with `UNKNOWN`.
 On `PrepareForSleep(false)`, the thread rechecks `PreparingForSleep` and keeps
 the OS hold if the next sleep is already in preparation. A failed wake read
 counts as backend loss and ends the OS hold with `UNKNOWN`.
+
+Logind can cancel a pending sleep without that signal, for example after
+`shutdown -c` with systemd 257 or later. During an OS hold, the thread therefore
+reads `PreparingForSleep` again after 1 s, doubling to 60 s. If the property is
+false and the receive queue is empty, the sleep was cancelled. Logind sends the
+wake signal before it clears the property, so after a normal wake that signal is
+in the queue. The thread then continues as after a wake: it reads the property,
+tries to take a new inhibitor and reads the property again. If a property read
+fails on a live bus, the thread keeps the hold and repeats the check later,
+because the next sleep can have begun. If only the inhibitor call fails, access
+reopens and the thread retries that call while awake.
 
 After a disconnect or a failed check at activation, wake or owner change, the
 thread retries after 1 s, doubling to 60 s and resetting on success. Shutdown
