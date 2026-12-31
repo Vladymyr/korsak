@@ -104,6 +104,9 @@ Init checks `required_caps` only once. On Linux, check the two power bits with
 keep their values from init. Do not call `munlockall()` while managed memory
 exists, because it also unlocks that memory.
 
+`KORSAK_CAP_POWER_EVENTS` does not promise an event for every sleep. In a Linux
+container or VM with its own logind, Korsak does not see the sleep of the host.
+
 ## Wipe a key on session lock
 
 [examples/session_lock.c](examples/session_lock.c) guards a 32-byte key with a

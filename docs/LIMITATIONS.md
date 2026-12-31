@@ -23,6 +23,16 @@ delay inhibitor. Windows requires Windows 10+ or Server 2016+ and PowrProf
 (`PowerRegisterSuspendResumeNotification`); it has no suspend-delay inhibitor
 and never sets `KORSAK_CAP_SUSPEND_DELAY`. Check the live
 `KORSAK_CAP_POWER_EVENTS` and `KORSAK_CAP_SUSPEND_DELAY` bits separately.
+On Linux, these bits describe the logind on the connected system bus. A container
+or VM with its own logind can have both bits set and still get no notice when its
+host sleeps. The secrets can then reach the host's hibernation image. In that
+case, let a hook on the host send the events, deliver them through
+`korsak_notify` and wait for the wipe before the host sleeps.
+
+Flatpak also needs an `xdg-dbus-proxy` that supports sd-bus. Upstream added this
+in 0.1.6. With 0.1.5, Korsak got no power events although the sandbox allowed
+access to logind.
+
 Korsak defers `on_caps_change` until all holds end, so reports can arrive
 late or miss short-lived changes. Korsak checks `required_caps` only at init.
 
@@ -64,9 +74,12 @@ If the application refuses, the new secrets stay in memory during that sleep.
 
 Emergency or critical-battery suspend, abrupt power loss, Linux autosleep and
 direct writes to `/sys/power/state` can bypass advance notice. An application
-cannot wipe in response to a notification it never receives. While active,
-`korsak_last_sanitize()` checks for missed sleep only when queried. It can
-report `UNKNOWN` after secrets have already been persisted. Its threshold is
+cannot wipe in response to a notification it never receives. This also applies to
+a sleep unit that starts directly, for example with
+`systemctl start suspend.target`. Depending on the systemd version,
+`systemctl suspend` can use this path after a logind error or with `--force`.
+While active, `korsak_last_sanitize()` checks for missed sleep only when queried.
+It can report `UNKNOWN` after secrets have already been persisted. Its threshold is
 more than 1 s of clock-offset growth. Short sleeps can go undetected. The clock
 thresholds lack calibration for NTP slew, VM pause and migration. In the QEMU
 guest, s2idle did not advance `CLOCK_BOOTTIME` over `CLOCK_MONOTONIC`, so the
@@ -75,8 +88,10 @@ clock checks cannot detect s2idle sleep there; physical s2idle is untested.
 On Linux, logind waits up to `InhibitDelayMaxSec` (5 s by default, 30 s on the
 tested stock Ubuntu 24.04 guest). Korsak estimates the quiesce budget by
 subtracting time since signal dispatch and a 50 ms wipe reserve from that
-limit. If the delay property read fails, Korsak assumes 5 s. Time spent
-waiting for dispatch can leave less time than estimated.
+limit. Korsak reads the limit when it takes the inhibitor. If logind then reloads
+a shorter limit, the next budget is too long. If the delay property read fails,
+Korsak assumes 5 s. Time spent waiting for dispatch can leave less time than
+estimated.
 
 If `SIGSTOP` or the cgroup freezer stops the process before sleep, the
 inhibitor can expire before Korsak runs. A short sleep or one invisible to
