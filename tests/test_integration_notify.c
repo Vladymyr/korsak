@@ -305,16 +305,14 @@ static void test_overlapping_wake(void) {
   struct callbacks c = {.accept = true};
   (void)init_instance(&c);
   os_suspend();
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
   unsigned previous = atomic_load(&g_os_resumes);
-  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  TEST_ASSERT(dbus_test_emit_sleep_signal(g_bus, false) == 0);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   wait_dispatch(&g_os_resumes, previous);
   TEST_ASSERT(c.resumes == 0);
   void* block;
   TEST_ASSERT_STATUS(korsak_alloc(16, &block), KORSAK_ERR_SUSPENDING);
   TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
   TEST_ASSERT(c.quiesces == 1 && c.resumes == 1);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
@@ -334,16 +332,14 @@ static void test_overlapping_wake_retries_refusal(void) {
   wait_dispatch(&g_os_prepared, previous);
   TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
 
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
   atomic_store(&c.accept, true);
   previous = atomic_load(&g_os_resumes);
-  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  TEST_ASSERT(dbus_test_emit_sleep_signal(g_bus, false) == 0);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   wait_dispatch(&g_os_resumes, previous);
   TEST_ASSERT(test_is_all_zero(secret, 128));
   TEST_ASSERT(c.quiesces == 2 && c.budget == 0 && c.resumes == 0);
   TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
   TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
   TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
@@ -370,7 +366,6 @@ static void test_sleep_after_new_inhibitor(void) {
   TEST_ASSERT(test_is_all_zero(secret, 128));
   TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
 
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
   TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
   TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
@@ -382,10 +377,9 @@ static void test_late_wake_zero_budget(void) {
   (void)init_instance(&c);
   TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, true) >= 0);
   unsigned previous = atomic_load(&g_os_resumes);
-  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+  TEST_ASSERT(dbus_test_emit_sleep_signal(g_bus, false) == 0);
   wait_dispatch(&g_os_resumes, previous);
   TEST_ASSERT(c.resumes == 0 && c.quiesces == 1 && c.budget == 0);
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
   TEST_ASSERT(c.resumes == 1 && c.result == KORSAK_SANITIZE_UNKNOWN);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
@@ -603,7 +597,7 @@ static void test_sleep_state_during_wipe_goes_first(void) {
     atomic_store(&g_app_wiping, false);
     atomic_store(&g_hold_sleep_state, true);
     unsigned previous = atomic_load(&g_os_resumes);
-    TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, false) == 0);
+    TEST_ASSERT(dbus_test_emit_sleep_signal(g_bus, false) == 0);
     wait_flag(&g_hold_sleep_state, false, "sleep state was not read");
     g_sleep_state_in_wipe = true;
     TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, 100), KORSAK_OK);
@@ -612,7 +606,6 @@ static void test_sleep_state_during_wipe_goes_first(void) {
     TEST_ASSERT_MSG(c.resumes == round - 1,
                     "round %u: on_resume ran before the OS suspend", round);
     TEST_ASSERT(c.quiesces == round && test_is_all_zero(secret, 128));
-    TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
     os_resume();
     TEST_ASSERT(c.resumes == round && c.result == KORSAK_SANITIZE_UNKNOWN);
   }
@@ -632,7 +625,6 @@ static void test_notify_never_waits_in_init(void) {
   TEST_ASSERT_STATUS(korsak_init(&config), KORSAK_OK);
   TEST_ASSERT(!atomic_load(&g_notify_in_init));
   TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   os_resume();
   TEST_ASSERT(c.quiesces == 0 && c.resumes == 1);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
@@ -687,6 +679,7 @@ static void test_shutdown_during_app_quiesce(void) {
   TEST_ASSERT(pthread_join(app, NULL) == 0 && pthread_join(stop, NULL) == 0);
   TEST_ASSERT(c.quiesces == 1 && c.resumes == 0 && atomic_load(&finished));
   TEST_ASSERT(dbus_test_wait_inhibitor(g_bus, false, EXPECTED_RELEASE_MS));
+  TEST_ASSERT(dbus_test_set_preparing_for_sleep(g_bus, false) >= 0);
   TEST_ASSERT(pthread_barrier_destroy(&gate.entered) == 0);
   TEST_ASSERT(pthread_barrier_destroy(&gate.release) == 0);
 }

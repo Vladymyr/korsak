@@ -89,7 +89,8 @@ static inline int dbus_test_set_delay_max_usec(sd_bus* bus, uint64_t usec) {
   return r >= 0 ? 0 : r;
 }
 
-static inline int dbus_test_emit_prepare_for_sleep(sd_bus* bus, bool active) {
+/* Emit only the signal, for a wake that overlaps the next sleep. */
+static inline int dbus_test_emit_sleep_signal(sd_bus* bus, bool active) {
   sd_bus_error err = SD_BUS_ERROR_NULL;
   sd_bus_message* m = NULL;
   sd_bus_message* reply = NULL;
@@ -316,6 +317,26 @@ static inline int dbus_test_set_preparing_for_sleep(sd_bus* bus, bool value) {
   sd_bus_message_unref(reply);
   sd_bus_error_free(&err);
   return r;
+}
+
+/* Like logind, emit the signal and then change PreparingForSleep, with no other
+ * request in between. A restarted mock needs the method again. */
+static inline int dbus_test_emit_prepare_for_sleep(sd_bus* bus, bool active) {
+  int r = sd_bus_call_method(
+      bus, "org.freedesktop.login1", "/org/freedesktop/login1",
+      "org.freedesktop.DBus.Mock", "AddMethod", NULL, NULL, "sssss",
+      "org.freedesktop.login1.Manager", "TestSleep", "b", "",
+      "self.EmitSignal('org.freedesktop.login1.Manager', 'PrepareForSleep', "
+      "'b', [args[0]]); "
+      "self.props['org.freedesktop.login1.Manager']['PreparingForSleep'] = "
+      "args[0]");
+  if (r >= 0) {
+    r = sd_bus_call_method(bus, "org.freedesktop.login1",
+                           "/org/freedesktop/login1",
+                           "org.freedesktop.login1.Manager", "TestSleep", NULL,
+                           NULL, "b", (int)active);
+  }
+  return r < 0 ? r : 0;
 }
 
 #endif  // KORSAK_TESTS_DBUS_TEST_UTIL_H_

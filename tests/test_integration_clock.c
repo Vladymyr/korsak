@@ -229,7 +229,6 @@ static void test_owner_lost_at_wake(void) {
     TEST_ASSERT(pthread_cond_timedwait(&g_cb.cv, &g_cb.mu, &deadline) == 0);
   }
   pthread_mutex_unlock(&g_cb.mu);
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, false) >= 0);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) >= 0);
   TEST_ASSERT(wait_resumes(2));
   TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000));
@@ -329,7 +328,6 @@ static void test_preparing_at_start_starts_closed(void) {
   TEST_ASSERT_STATUS(korsak_alloc(64, &p), KORSAK_ERR_SUSPENDING);
   TEST_ASSERT(p == NULL);
 
-  TEST_ASSERT(dbus_test_set_preparing_for_sleep(bus, false) >= 0);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) >= 0);
   TEST_ASSERT(wait_resumes(1));
   pthread_mutex_lock(&g_cb.mu);
