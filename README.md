@@ -102,8 +102,8 @@ Linux, to detect that at init. Init checks these bits only once, so check
 [examples/session_lock.c](examples/session_lock.c) guards a 32-byte key with a
 lock. The quiesce callback refuses immediately if a worker holds the lock.
 Otherwise it clears `key_ready`, which keeps workers out until the application
-rebuilds the key. The example does not rebuild it. The build above
-compiles it, and CTest runs it. Run it on an awake system. With MSVC the
+rebuilds the key. It also sets `paused`, which stops a rebuild until the matching
+resume. The build above compiles the example, and CTest runs it. Run it on an awake system. With MSVC the
 program is `build-msvc\examples\Release\session_lock.exe`.
 
 ```sh
@@ -121,7 +121,11 @@ overlap that interval. Korsak calls `on_resume` after both holds end.
 
 An accepted quiesce leaves the buffers zeroed even if the wipe ran late. In a
 real application, require reauthentication or rebuild the key before allowing
-workers to use it again. Keep larger data encrypted in ordinary memory and
+workers to use it again. A new suspend can begin while the user types a password.
+Before you write the rebuilt key, check under the same lock that access is still
+open, as `rebuild_key()` does. Otherwise the key can be in memory during the sleep
+while Korsak reports `KORSAK_SANITIZE_OK`. If each sleep needs a fresh password,
+discard prompts that opened before it. Keep larger data encrypted in ordinary memory and
 use the root key in place. Copies outside Korsak memory survive the wipe.
 
 ## Documentation
