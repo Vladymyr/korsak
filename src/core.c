@@ -329,8 +329,13 @@ static void report_caps(void) {
 
 void korsak_power_report(void) {
   korsak_mutex_lock(&g_mu);
-  wait_for_event(false);
-  report_caps();
+  /* A needless wait for an application callback would leave a sleep signal
+   * unread, and its budget would omit that time. */
+  if (g_config.on_caps_change &&
+      korsak_atomic_load(&g_caps) != g_reported_caps) {
+    wait_for_event(false);
+    report_caps();
+  }
   korsak_mutex_unlock(&g_mu);
 }
 #endif

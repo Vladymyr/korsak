@@ -326,6 +326,64 @@ static void test_inhibitor_retry(void) {
   TEST_ASSERT(pthread_mutex_destroy(&s.mu) == 0);
 }
 
+enum { APP_BUDGET_MS = 77 };
+static atomic_bool app_entered;
+static atomic_bool app_released;
+static atomic_int os_budget;
+
+static bool refuse_app_event(void* user, uint32_t timeout_ms) {
+  (void)user;
+  if (timeout_ms != APP_BUDGET_MS) {
+    atomic_store(&os_budget, (int)timeout_ms);
+    return true;
+  }
+  atomic_store(&app_entered, true);
+  while (!atomic_load(&app_released)) test_sleep_ms(1u);
+  return false;
+}
+
+static void* app_suspend(void* arg) {
+  (void)arg;
+  TEST_ASSERT_STATUS(korsak_notify(KORSAK_EVENT_SUSPEND, APP_BUDGET_MS),
+                     KORSAK_ERR_QUIESCE_REFUSED);
+  return NULL;
+}
+
+/* With no capability change to report, the event thread must read a sleep
+ * signal while an application callback runs. Otherwise the budget omits the
+ * time that the signal waited. */
+static void test_retry_does_not_delay_signals(void) {
+  sd_bus* bus = dbus_test_open_system();
+  korsak_config cfg = {.on_quiesce = refuse_app_event, .on_resume = on_resume};
+  struct state s = {0};
+  TEST_ASSERT(pthread_mutex_init(&s.mu, NULL) == 0);
+  test_cond_init_monotonic(&s.cv);
+  cfg.user = &s;
+  atomic_store(&os_budget, -1);
+  atomic_store(&inhibit_failures, 1);
+  TEST_ASSERT_STATUS(korsak_init(&cfg), KORSAK_OK);
+  pthread_t app;
+  TEST_ASSERT(pthread_create(&app, NULL, app_suspend, NULL) == 0);
+  while (!atomic_load(&app_entered)) test_sleep_ms(1u);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
+  test_sleep_ms(100u); /* The retry ends after the inhibitor is visible. */
+
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, true) == 0);
+  test_sleep_ms(1000u);
+  atomic_store(&app_released, true);
+  TEST_ASSERT(pthread_join(app, NULL) == 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, false, 5000u));
+  int budget = atomic_load(&os_budget);
+  TEST_ASSERT_MSG(budget > 0 && budget <= 4950 - 500, "budget %d ms", budget);
+
+  TEST_ASSERT(dbus_test_emit_prepare_for_sleep(bus, false) == 0);
+  TEST_ASSERT(dbus_test_wait_inhibitor(bus, true, 5000u));
+  TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
+  sd_bus_unref(bus);
+  TEST_ASSERT(pthread_cond_destroy(&s.cv) == 0);
+  TEST_ASSERT(pthread_mutex_destroy(&s.mu) == 0);
+}
+
 static void* fork_worker(void* arg) {
   (void)arg;
   while (!atomic_load(&fork_now)) test_sleep_ms(1u);
@@ -377,6 +435,7 @@ int main(void) {
   test_run("fork_waits_for_inhibit", test_fork_waits_for_inhibit);
   test_run("owner_lost_during_startup", test_owner_lost_during_startup);
   test_run("inhibitor_retry", test_inhibitor_retry);
+  test_run("retry_does_not_delay_signals", test_retry_does_not_delay_signals);
   test_run("bus_disconnect_mid_cycle", test_bus_disconnect_mid_cycle);
   return 0;
 }
