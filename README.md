@@ -88,6 +88,10 @@ in the loader's search path, set `LD_LIBRARY_PATH` or an rpath.
 Define `KORSAK_SHARED` when compiling against the Windows DLL. The shared CMake
 target and the `korsak.pc` of a shared-only install define it.
 
+Give each loaded copy of Korsak one owner, which initializes it, sends events and
+shuts it down. If `korsak_init()` fails, do not call `korsak_shutdown()`, because
+another component can own the instance. A library should let its host own Korsak.
+
 On Linux, fork or daemonize before `korsak_init()`. In a child of an initialized
 process, managed buffers read as zeros and must not be used as keys.
 
@@ -117,8 +121,9 @@ a static destructor of a DLL.
 lock. The quiesce callback refuses immediately if a worker holds the lock.
 Otherwise it clears `key_ready`, which keeps workers out until the application
 rebuilds the key. It also sets `paused`, which stops a rebuild until the matching
-resume. The build above compiles the example, and CTest runs it. Run it on an awake system. With MSVC the
-program is `build-msvc\examples\Release\session_lock.exe`.
+resume. The build above compiles the example, and CTest runs it. Run it on an
+awake system. With MSVC the program is
+`build-msvc\examples\Release\session_lock.exe`.
 
 ```sh
 build/examples/session_lock
@@ -128,10 +133,13 @@ build/examples/session_lock
 Session locked with wipe confirmed
 ```
 
-For a session lock, send `SUSPEND` at lock and `RESUME` at unlock. Pair them
-immediately for a one-shot wipe. An application with several lock conditions
-sends one pair spanning the first lock to the last unlock. An OS suspend can
-overlap that interval. Korsak calls `on_resume` after both holds end.
+For a session lock, send `SUSPEND` at lock and `RESUME` at unlock, but only after
+a successful `SUSPEND`. The callbacks run on the thread that calls
+`korsak_notify()`. If that is the event-loop thread, pause directly in the
+callback instead of dispatching to the loop. For a one-shot wipe, send both at
+once. An application with several lock conditions sends one pair spanning the
+first lock to the last unlock. An OS suspend can overlap that interval. Korsak
+calls `on_resume` after both holds end.
 
 An accepted quiesce leaves the buffers zeroed even if the wipe ran late. In a
 real application, require reauthentication or rebuild the key before allowing

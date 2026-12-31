@@ -87,8 +87,9 @@ typedef enum korsak_sanitize_result {
  * OS events use the Linux event thread or a Windows notification thread.
  * on_caps_change uses the Linux event thread, or the thread whose
  * korsak_notify ends the last hold. korsak_notify calls callbacks
- * synchronously on its caller's thread. on_quiesce and
- * on_resume can run on different threads.
+ * synchronously on its caller's thread. If that is an event-loop thread, pause
+ * directly in the callback. Work dispatched to the same loop cannot run until
+ * the callback returns. on_quiesce and on_resume can run on different threads.
  * Use a gate flag with a mutex and condition variable across the pair. Do not
  * post a semaphore in on_resume. It can run without an accepted on_quiesce, and
  * the extra post would let a worker run during a later wipe.
@@ -147,6 +148,8 @@ typedef enum korsak_sanitize_result {
  * loss can trigger on_resume before sleep. In that case, independently verify
  * that it is safe to restore secrets. For any result other than
  * KORSAK_SANITIZE_OK, assume secrets may have been exposed or persisted.
+ * on_resume can run without a user present, for example after a timer wake. If
+ * restoring secrets requires the user, wait for reauthentication.
  *
  * on_caps_change(user, caps) is optional. It reports changes from the
  * capabilities at successful init or the last report. It runs only with
@@ -163,8 +166,8 @@ typedef struct korsak_config {
   korsak_quiesce_fn on_quiesce;  /* required */
   korsak_resume_fn on_resume;    /* required */
   korsak_caps_fn on_caps_change; /* optional, may be NULL */
-  /* Callback context. Initialize it before init. It must stay valid until
-   * shutdown returns. */
+  /* Callback context. Initialize it before init. It and the callback code must
+   * stay valid until shutdown returns. */
   void* user;
   /* Checked only at init. Missing bits give KORSAK_ERR_UNSUPPORTED.
    * Unknown bits give KORSAK_ERR_INVALID. Capabilities may change later. */
@@ -176,7 +179,10 @@ typedef struct korsak_config {
 
 /* Start the instance and its power monitor. Thread-safe.
  * Each loaded copy of Korsak has one instance and its own application hold.
- * Use the same copy for all related calls.
+ * Use the same copy for all related calls. Give each copy one owner, which
+ * calls init, korsak_notify and korsak_shutdown. If init fails, do not call
+ * korsak_shutdown: it could stop the instance of another component. Components
+ * that share an instance must all pause in its on_quiesce.
  * Callbacks can run before init returns.
  * KORSAK_OK can start inside a sleep transition. Allocation then returns
  * KORSAK_ERR_SUSPENDING, last_sanitize is UNKNOWN and on_resume can run
@@ -219,8 +225,9 @@ KORSAK_API korsak_status korsak_init(const korsak_config* config);
  * instance change during allocation. On KORSAK_ERR_SUSPENDING, wait for resume
  * and retry. Count on_resume calls, read the count before korsak_alloc and wait
  * until it changes. Otherwise a resume just after the failed call is missed.
- * Use a timeout, because Windows might send no wake event after an aborted
- * suspend.
+ * Use a timeout and then retry. A refused application SUSPEND reopens
+ * allocation without on_resume if no other hold remains. Windows might send no
+ * wake event after an aborted suspend.
  * KORSAK_ERR_NOMEM includes size overflow and mapping failure. Check page
  * size or OS configuration on KORSAK_ERR_BACKEND. On KORSAK_ERR_LOCK or
  * KORSAK_ERR_NODUMP, restore the required protection before retrying.
@@ -249,6 +256,10 @@ KORSAK_API korsak_status korsak_free(void* ptr);
  * acceptance before returning. KORSAK_OK means the application holds the
  * transition. Query korsak_last_sanitize() to check whether the wipe was
  * timely. KORSAK_ERR_QUIESCE_REFUSED leaves memory untouched and adds no hold.
+ * If the OS requests sleep during this on_quiesce, Korsak waits for it and
+ * cannot shorten budget_ms. The OS can then sleep before the wipe. Keep the
+ * pause short. The OS delay can be zero, and is about 2 s on Windows and 5 s by
+ * default on Linux.
  *
  * RESUME ignores budget_ms and releases the application hold. It calls
  * on_resume only when no OS hold remains. An OS suspend that is already

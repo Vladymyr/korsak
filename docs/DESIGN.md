@@ -25,7 +25,7 @@ For exposure through other mappings, dumps or physical access, see the
 
 | ID | Decision and reason |
 | --- | --- |
-| D1 | `on_quiesce(user, timeout_ms)` returns a synchronous yes or no. `on_resume(user, result)` reopens access. This avoids stale acknowledgement tokens. An event-loop application can dispatch work to its loop and wait on a condition variable within the budget. |
+| D1 | `on_quiesce(user, timeout_ms)` returns a synchronous yes or no. `on_resume(user, result)` reopens access. This avoids stale acknowledgement tokens. An event-loop application can dispatch work to its loop and wait on a condition variable within the budget. If the loop thread itself calls `korsak_notify`, the callback runs on that thread and must pause directly. |
 | D2 | Once the application quiesces, wipe every registered allocation even if the wipe finishes late. The application can rely on zero contents. The result records whether the clock check found sleep before the wipe ended. |
 | D3 | Fail allocation during quiescence or a hold with `KORSAK_ERR_SUSPENDING`. Blocking could deadlock a worker the application is trying to drain. Keep free available so destructors can release secrets. |
 | D4 | Give each allocation its own page-rounded mapping. Apply the required protections before publishing its pointer. Separate mappings need no custom allocator. Guard pages and canaries address overflows outside the threat model. |
