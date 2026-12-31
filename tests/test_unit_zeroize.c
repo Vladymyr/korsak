@@ -1,11 +1,10 @@
 /*
- * test_unit_zeroize.c — Security test verifying compiler-resistant zeroization
- * on korsak_free() and korsak_shutdown(), designed to survive -O3 -flto.
+ * Check that korsak_free() and korsak_shutdown() zero every byte of a mapping,
+ * including the padding, before munmap(). The wrapped munmap() inspects the
+ * pages in this build, also with -O3 -flto.
  *
- * Linked with --wrap=munmap against korsak_static, this test intercepts
- * munmap() right before the kernel
- * unmaps the pages and inspects every byte through a volatile alias pointer to
- * prove the compiler/LTO did not elide zeroization before munmap().
+ * This does not show that the compiler barrier in the fallback wipe is
+ * necessary. The test also passes without it.
  */
 #include "korsak.h"
 #include "test_util.h"
@@ -79,11 +78,8 @@ static void watch_assert_zeroed(size_t idx) {
 
   TEST_ASSERT_MSG(verified, "munmap was not observed for watched slot %zu",
                   idx);
-  TEST_ASSERT_MSG(
-      all_zero,
-      "ZEROIZATION ELIDED: non-zero secret bytes observed in memory "
-      "immediately before munmap() on slot %zu",
-      idx);
+  TEST_ASSERT_MSG(all_zero,
+                  "nonzero bytes immediately before munmap() on slot %zu", idx);
 }
 
 __attribute__((used)) int __wrap_munmap(void* addr, size_t len) {
