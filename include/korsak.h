@@ -126,9 +126,10 @@ typedef enum korsak_sanitize_result {
  * on_resume between the calls. timeout_ms is 0 unless Korsak already took a new
  * delay inhibitor before that sleep. The result of that retry is
  * KORSAK_SANITIZE_UNKNOWN, also if the application refuses again.
- * On Windows, another suspend event can follow an OS refusal without a resume
- * event. Korsak then also calls on_quiesce again if allocations are unwiped,
- * with the usual timeout_ms and result.
+ * Another suspend event can also follow an OS refusal without a resume event,
+ * for example after a cancelled sleep. Korsak then also calls on_quiesce again
+ * if allocations are unwiped, with the usual result. timeout_ms is the usual
+ * one on Windows and 0 on Linux.
  *
  * on_resume(user, result) runs when the last hold ends, including after an
  * OS refusal. Losing the backend during an OS hold sets the result to

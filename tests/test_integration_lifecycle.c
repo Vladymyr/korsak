@@ -6,7 +6,7 @@
  *      inhibitor released then re-acquired BEFORE on_resume(OK),
  *      memory zeroed & pointers still valid, alloc allowed in on_resume
  *   3. Refusal (on_quiesce returns false) -> FAILED with memory untouched
- *   4. Duplicate PrepareForSleep(true) ignored
+ *   4. Duplicate PrepareForSleep(true) ignored after an accepted quiesce
  *   5. Unmatched PrepareForSleep(false) -> UNKNOWN
  *   6. Cancelled transitions (false arrives while on_quiesce is running)
  *   7. Spoofed signals (broadcast & directed unicast) from non-owner ignored
@@ -544,8 +544,7 @@ static void test_duplicate_true_and_unmatched_false(void) {
   TEST_ASSERT_EQ_U32((uint32_t)korsak_last_sanitize(),
                      (uint32_t)KORSAK_SANITIZE_UNKNOWN);
 
-  /* 2. Duplicate PrepareForSleep(true) while already in TRANSITION is ignored.
-   */
+  /* 2. Duplicate PrepareForSleep(true) after an accepted quiesce is ignored. */
   cb_state_reset_counts(&st);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   wait_quiesce_count(&st, 1, 5000u);

@@ -326,11 +326,13 @@ static void test_overlapping_wake_retries_refusal(void) {
   os_suspend();
   TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_FAILED);
   TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
-  /* A duplicate prepare is not a new sleep. */
+  /* logind can cancel a sleep without a wake signal, so another prepare can be
+   * a new sleep. */
   unsigned previous = atomic_load(&g_os_prepared);
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   wait_dispatch(&g_os_prepared, previous);
-  TEST_ASSERT(c.quiesces == 1 && test_check_pattern(secret, 128, 42));
+  TEST_ASSERT(c.quiesces == 2 && c.budget == 0);
+  TEST_ASSERT(test_check_pattern(secret, 128, 42));
 
   atomic_store(&c.accept, true);
   previous = atomic_load(&g_os_resumes);
@@ -338,10 +340,10 @@ static void test_overlapping_wake_retries_refusal(void) {
   TEST_ASSERT(dbus_test_emit_prepare_for_sleep(g_bus, true) == 0);
   wait_dispatch(&g_os_resumes, previous);
   TEST_ASSERT(test_is_all_zero(secret, 128));
-  TEST_ASSERT(c.quiesces == 2 && c.budget == 0 && c.resumes == 0);
+  TEST_ASSERT(c.quiesces == 3 && c.budget == 0 && c.resumes == 0);
   TEST_ASSERT_EQ_U32(korsak_last_sanitize(), KORSAK_SANITIZE_UNKNOWN);
   os_resume();
-  TEST_ASSERT(c.quiesces == 2 && c.resumes == 1);
+  TEST_ASSERT(c.quiesces == 3 && c.resumes == 1);
   TEST_ASSERT_EQ_U32(c.result, KORSAK_SANITIZE_UNKNOWN);
   TEST_ASSERT_STATUS(korsak_shutdown(), KORSAK_OK);
 }
