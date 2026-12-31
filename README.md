@@ -88,6 +88,9 @@ in the loader's search path, set `LD_LIBRARY_PATH` or an rpath.
 Define `KORSAK_SHARED` when compiling against the Windows DLL. The shared CMake
 target and the `korsak.pc` of a shared-only install define it.
 
+On Linux, fork or daemonize before `korsak_init()`. In a child of an initialized
+process, managed buffers read as zeros and must not be used as keys.
+
 `korsak_init()` can succeed without power notifications, for example in a
 container that blocks the system bus. Korsak then wipes before sleep only if the
 application sends the event. To make init fail instead, set `required_caps` to

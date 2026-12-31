@@ -193,7 +193,12 @@ typedef struct korsak_config {
  * pins the containing module until exit. Do not call init from DllMain.
  * On Linux, a child forked during an active instance or its startup or
  * teardown cannot use that instance or initialize a new one. It inherits
- * no delay hold. A child forked while Korsak is fully shut down may init. */
+ * no delay hold. A child forked while Korsak is fully shut down may init.
+ * After fork(), managed memory reads as zeros in the child. Never use it as a
+ * key there. Fork or daemonize before init. Fork handlers of the application
+ * must not use managed memory or call Korsak. If a pthread_atfork prepare
+ * handler takes a lock that other threads hold while they call Korsak, register
+ * it after the first successful init. Otherwise fork() can deadlock. */
 KORSAK_API korsak_status korsak_init(const korsak_config* config);
 
 /* Allocate size bytes of zero-filled, page-aligned, locked memory.

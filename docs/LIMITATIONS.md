@@ -120,6 +120,10 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
   `MADV_WIPEONFORK` or the `pthread_atfork` fallback. This guarantee excludes
   calls that skip the handlers, including glibc `_Fork()`, `syscall(SYS_fork)`,
   raw `clone` and `vfork`.
+- Korsak registers its `pthread_atfork` handlers at the first init. Prepare
+  handlers run in reverse order. If the application registered a handler earlier
+  and it takes a lock that another thread holds while it calls Korsak, `fork()`
+  can deadlock.
 - A Linux plugin linking the static archive must arrange its own
   `-Wl,-z,nodelete,-z,now` or equivalent lifetime and binding guarantees.
   Unloading a running plugin can unmap the power thread's code and state.
