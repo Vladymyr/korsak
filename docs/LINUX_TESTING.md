@@ -11,7 +11,7 @@ the probe's buffers after wake. See [Windows power tests](WINDOWS_TESTING.md).
 The [guest tests](#run-the-guest-tests) ran on 2026-12-30 at commit `de0e87b`,
 after 1.2.3.
 The [hardware tests](#run-the-hardware-tests) ran on one physical machine
-on 2026-12-30 at commit `60cc1aa`, after 1.2.3.
+on 2026-12-31 at commit `31c1cfd`, after 1.2.4.
 
 ### Guest results
 
@@ -61,12 +61,15 @@ Polkit granted `org.freedesktop.login1.inhibit-delay-sleep` to non-session user
 
 | Transition | Options | Callback | Asleep | Result |
 | --- | --- | --- | ---: | --- |
-| `systemctl suspend`, two cycles | none | 4,949 ms budget both times, returned `true` in under 1 ms | 175 s, 104 s | `OK` both times, `all_zero=1`, `control_intact=1`. Inhibitor rearmed after each wake. |
-| `systemctl suspend` | `--refuse` | Returned `false` | 175 s | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
-| `systemctl suspend` | `--slow-ms 8000` | Logind logged the delay timeout at 5 s and suspended. The callback returned `true` after wake: 8,323 ms monotonic, 111,849 ms boottime. | 104 s | `FAILED`, `all_zero=1`, `control_intact=1` |
+| `systemctl suspend`, two cycles | none | 4,949 ms budget both times, returned `true` in under 1 ms | 148 s, 62 s | `OK` both times, `all_zero=1`, `control_intact=1`. Inhibitor rearmed after each wake. |
+| `systemctl suspend` | `--refuse` | Returned `false` | 148 s | `FAILED`, `all_zero=0`, `secret_intact=1`, `control_intact=1` |
+| `systemctl suspend` | `--slow-ms 8000` | Logind logged the delay timeout at 5 s and suspended. The callback returned `true` after wake: 8,271 ms monotonic, 69,890 ms boottime. | 62 s | `FAILED`, `all_zero=1`, `control_intact=1` |
 
 The probes shared two sleeps: the first with `--refuse`, the second with `--slow-ms 8000`,
 and the probe without options in both. Each sleep produced one quiesce and one resume per probe.
+In the second sleep, the slow probe kept the sleep pending for 5 s. The check for
+a cancelled sleep was due in the other probe after 1 s. That probe got its only
+`on_resume` after the wake.
 
 An unprivileged desktop user ran the Release probe with `--require-all-caps`. It
 reported `caps=0xf` and held the `korsak` delay inhibitor. The managed mapping
