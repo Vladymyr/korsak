@@ -68,11 +68,12 @@ typedef enum korsak_sanitize_result {
 } korsak_sanitize_result;
 
 /* Capabilities (bitmask) from korsak_capabilities(). Init sets the LOCK and
- * NODUMP bits from a one-page probe, so they do not promise quota for later
- * allocations. Each allocation applies its own protections or fails. The other
- * bits can change after init. */
-#define KORSAK_CAP_LOCK (1u << 0)         /* allocations are locked in RAM */
-#define KORSAK_CAP_NODUMP (1u << 1)       /* excluded from process core dumps */
+ * NODUMP bits from a one-page probe. They do not change later, so they do not
+ * show a new limit or a lock that other code removed. Each allocation applies
+ * its own protections or fails. On Linux, the other bits can change after
+ * init. */
+#define KORSAK_CAP_LOCK (1u << 0)         /* init could lock memory */
+#define KORSAK_CAP_NODUMP (1u << 1)       /* init could exclude it from dumps */
 #define KORSAK_CAP_POWER_EVENTS (1u << 2) /* pre-suspend notifications live */
 #define KORSAK_CAP_SUSPEND_DELAY (1u << 3) /* OS suspend delay held now */
 
@@ -187,8 +188,8 @@ typedef struct korsak_config {
  * Concurrent or repeated init returns KORSAK_ERR_STATE without changing
  * the existing instance. Reinitialize after
  * shutdown. Init can succeed with any capability missing unless required_caps
- * demands it. Without KORSAK_CAP_LOCK, or KORSAK_CAP_NODUMP on Linux, later
- * allocations fail.
+ * demands it. Without KORSAK_CAP_LOCK, or KORSAK_CAP_NODUMP on Linux,
+ * allocations fail until the OS allows that protection.
  * On Windows, setting up monitoring loads PowrProf.dll from System32 and
  * pins the containing module until exit. Do not call init from DllMain.
  * On Linux, a child forked during an active instance or its startup or
@@ -204,7 +205,8 @@ KORSAK_API korsak_status korsak_init(const korsak_config* config);
 /* Allocate size bytes of zero-filled, page-aligned, locked memory.
  * Do not change the protection, locking or mapping of the pages. Each wipe
  * writes to them, so a read-only page crashes the process before Korsak wipes
- * the remaining blocks.
+ * the remaining blocks. On Linux, munlockall() in any part of the process
+ * unlocks every managed page, and Korsak cannot detect it.
  * Linux requires process core-dump exclusion. Windows has no per-region
  * equivalent and never advertises KORSAK_CAP_NODUMP. Failure to apply a
  * required protection fails the allocation. A Windows working-set quota
@@ -273,7 +275,7 @@ KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
  * OS cleanup. Investigate it before reinitializing. */
 KORSAK_API korsak_status korsak_shutdown(void);
 
-/* Return the live KORSAK_CAP_* bitmask without locking. Returns 0 before
+/* Return the KORSAK_CAP_* bitmask without locking. Returns 0 before
  * init, after shutdown or in a child forked from an active instance.
  * Windows never advertises KORSAK_CAP_SUSPEND_DELAY. */
 KORSAK_API uint32_t korsak_capabilities(void);
