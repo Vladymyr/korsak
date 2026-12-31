@@ -103,7 +103,10 @@ overrun reports `KORSAK_SANITIZE_FAILED` even if the buffer is zero after wake.
 The tested Windows 10 desktop waited for a 5 s callback before hibernating.
 Modern Standby has a shared Desktop Activity Moderator (DAM) budget and can
 later enter adaptive hibernation. DAM does not deliver Modern Standby
-notifications to Session 0 services. No Windows test exercised Modern Standby.
+notifications to Session 0 services, although `KORSAK_CAP_POWER_EVENTS` is set
+there. If both Windows clocks advance during Modern Standby, a late wipe can
+report `KORSAK_SANITIZE_OK`, and `korsak_last_sanitize()` does not show a standby
+without an event. No Windows test exercised Modern Standby.
 
 ## Application and allocation limits
 
@@ -146,7 +149,12 @@ notifications to Session 0 services. No Windows test exercised Modern Standby.
 - On Windows, setup pins the containing module before notification registration.
   It stays pinned until process exit even if registration subsequently fails
   and init returns an error. Unsupported memory or platform requirements
-  fail before this step.
+  fail before this step. The pin does not cover another DLL that contains the
+  callbacks. Shut down before you unload that DLL.
+- On Windows, process exit ends all other threads before DLL static destructors
+  run. `korsak_shutdown()` in such a destructor can wait forever for a callback
+  that no longer runs. In a MinGW DLL with the static library, it can also return
+  `KORSAK_ERR_STATE` without a wipe.
 
 ## Validation coverage
 

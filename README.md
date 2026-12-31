@@ -106,6 +106,10 @@ exists, because it also unlocks that memory.
 
 `KORSAK_CAP_POWER_EVENTS` does not promise an event for every sleep. In a Linux
 container or VM with its own logind, Korsak does not see the sleep of the host.
+On Windows, a service in session 0 gets no event when Modern Standby starts.
+
+On Windows, call `korsak_shutdown()` before `main` returns, not from `DllMain` or
+a static destructor of a DLL.
 
 ## Wipe a key on session lock
 

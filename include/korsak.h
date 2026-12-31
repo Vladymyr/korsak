@@ -59,7 +59,8 @@ typedef enum korsak_sanitize_result {
   KORSAK_SANITIZE_OK = 1,     /* all managed memory was zeroized and the
                                  clock check measured at most 50 ms of sleep
                                  between init or the last resume and the end
-                                 of the wipe */
+                                 of the wipe. The clocks might not show
+                                 Windows Modern Standby. */
   KORSAK_SANITIZE_FAILED = 2, /* quiesce refused, sleep interrupted the wipe,
                                  or the clock check failed */
   KORSAK_SANITIZE_UNKNOWN = 3 /* a transition happened that Korsak could not
@@ -71,10 +72,12 @@ typedef enum korsak_sanitize_result {
  * NODUMP bits from a one-page probe. They do not change later, so they do not
  * show a new limit or a lock that other code removed. Each allocation applies
  * its own protections or fails. On Linux, the other bits can change after
- * init. */
+ * init. POWER_EVENTS does not promise an event for every sleep. For example, a
+ * Windows service in session 0 gets none when Modern Standby starts, and a
+ * Linux container does not see its host sleep. */
 #define KORSAK_CAP_LOCK (1u << 0)         /* init could lock memory */
 #define KORSAK_CAP_NODUMP (1u << 1)       /* init could exclude it from dumps */
-#define KORSAK_CAP_POWER_EVENTS (1u << 2) /* pre-suspend notifications live */
+#define KORSAK_CAP_POWER_EVENTS (1u << 2) /* power monitoring is active */
 #define KORSAK_CAP_SUSPEND_DELAY (1u << 3) /* OS suspend delay held now */
 
 /*
@@ -272,7 +275,10 @@ KORSAK_API korsak_status korsak_notify(korsak_event event, uint32_t budget_ms);
  * another lifecycle call is in progress or this caller cannot shut down.
  * That call changes nothing. KORSAK_OK and KORSAK_ERR_BACKEND both leave
  * the instance off and all pointers invalid. The latter reports failed
- * OS cleanup. Investigate it before reinitializing. */
+ * OS cleanup. Investigate it before reinitializing.
+ * On Windows, do not call shutdown from DllMain or a static destructor of a
+ * DLL. It can deadlock, or fail without a wipe. Call it before main returns and
+ * before you unload a DLL that contains the callbacks. */
 KORSAK_API korsak_status korsak_shutdown(void);
 
 /* Return the KORSAK_CAP_* bitmask without locking. Returns 0 before

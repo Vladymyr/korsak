@@ -290,7 +290,7 @@ at a time and keep the machine awake until the probe logs its resume.
 | H3 | `shutdown /h` (`sleepwake shutdown-h`), then wake | `--poll-ms 1000` | Same probe PID still running after resume. Same as H1 |
 | H4 | Sleep, as H1 | `--refuse` | `result=FAILED`, `all_zero=0`, `secret_intact=1` |
 | H5 | Sleep, as H1 | `--slow-ms 5000` | Any result. Record it and whether sleep began before `QUIESCE_RETURN`. |
-| H6 | Modern Standby only: sleep on battery for at least 2 h so adaptive hibernation can occur | `--poll-ms 1000` | `result=OK`, `all_zero=1`. Check `powercfg /sleepstudy` for a hibernate transition. |
+| H6 | Modern Standby only: sleep on battery for at least 2 h so adaptive hibernation can occur | `--poll-ms 1000` | `result=OK`, `all_zero=1`, and `QUIESCE_RETURN` before standby entry (event 506). `OK` alone proves nothing if `sleep_bias_ms` did not grow. Check `powercfg /sleepstudy` for a hibernate transition. |
 | H7 | Hybrid sleep enabled in Power Options: sleep | `--poll-ms 1000` | Same as H1 |
 
 No log may contain `EVENT=ERROR`, and each sleep must produce one
